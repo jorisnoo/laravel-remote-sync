@@ -2,6 +2,7 @@
 
 namespace Noo\LaravelRemoteSync\Sync;
 
+use Illuminate\Support\Facades\DB;
 use Noo\LaravelRemoteSync\Remotes\RemoteInfo;
 use Noo\LaravelRemoteSync\Snapshots\Importer;
 use Noo\LaravelRemoteSync\Snapshots\Snapshots;
@@ -30,7 +31,7 @@ class Planner
         bool $delete = false,
         array $paths = []
     ): SyncPlan {
-        $excluded = Importer::excludedTables();
+        $excluded = $database ? Importer::excludedTables() : [];
 
         $tablesToSync = $database
             ? ($full ? $this->info->tables : array_values(array_diff($this->info->tables, $excluded)))
@@ -41,16 +42,25 @@ class Planner
             : [];
 
         [$fileChanges, $fileExcludes] = $files
-            ? $this->analyzeFiles(Direction::Pull, $paths)
+            ? $this->analyzeFiles(Direction::Pull, $paths, $delete)
             : [[], []];
 
         $filterUsers = config('remote-sync.filter_users', false);
+        if ($database && $filterUsers) {
+            $db = DB::connection();
+            $builder = $db->getSchemaBuilder();
+            [$schema, $users] = $builder->parseSchemaAndTable(config('auth.providers.users.table', 'users'), true);
+            if ($schema !== $builder->getCurrentSchemaName() || ! in_array($db->getTablePrefix().$users, $tablesToSync, true)) {
+                $filterUsers = false;
+            }
+        }
 
         return new SyncPlan(
             direction: Direction::Pull,
             database: $database,
             files: $files,
             full: $full,
+            excluded: $full ? [] : $excluded,
             backup: $backup,
             keepSnapshot: $keepSnapshot,
             delete: $delete,
@@ -77,7 +87,7 @@ class Planner
         bool $delete = false,
         array $paths = []
     ): SyncPlan {
-        $excluded = Importer::excludedTables();
+        $excluded = $database ? Importer::excludedTables() : [];
 
         $localTables = $database ? $this->importer->localTables() : [];
 
@@ -90,7 +100,7 @@ class Planner
             : [];
 
         [$fileChanges, $fileExcludes] = $files
-            ? $this->analyzeFiles(Direction::Push, $paths)
+            ? $this->analyzeFiles(Direction::Push, $paths, $delete)
             : [[], []];
 
         return new SyncPlan(
@@ -101,7 +111,8 @@ class Planner
             delete: $delete,
             paths: $files ? $paths : [],
             tablesToSync: $tablesToSync,
-            tablesToTruncate: $tablesToPreserve,
+            excluded: $excluded,
+            tablesToPreserve: $tablesToPreserve,
             fileChanges: $fileChanges,
             fileExcludes: $fileExcludes,
             snapshotName: $database ? Snapshots::transferName() : '',
@@ -110,14 +121,10 @@ class Planner
     }
 
     /**
-     * Dry-run every path to discover transfers and deletable files. The
-     * dry-run always includes --delete so the preview can report what a
-     * deletion pass would remove, even when the user did not opt in.
-     *
      * @param  list<string>  $paths
      * @return array{0: array<string, FileChanges>, 1: array<string, list<string>>}
      */
-    protected function analyzeFiles(Direction $direction, array $paths): array
+    protected function analyzeFiles(Direction $direction, array $paths, bool $delete): array
     {
         $changes = [];
         $excludes = [];
@@ -162,7 +169,7 @@ class Planner
                     "{$this->info->storagePath()}/{$path}/",
                     rtrim($localPath, '/').'/',
                     excludes: $excludes[$path],
-                    delete: true,
+                    delete: $delete,
                 );
             } catch (Throwable $e) {
                 throw new RuntimeException("Could not analyze files for storage/{$path}: {$e->getMessage()}", previous: $e);

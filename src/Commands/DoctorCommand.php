@@ -11,26 +11,55 @@ use Noo\LaravelRemoteSync\Remotes\RemoteRegistry;
 use Noo\LaravelRemoteSync\Snapshots\Importer;
 use Noo\LaravelRemoteSync\Snapshots\Snapshots;
 use Noo\LaravelRemoteSync\Sync\Rsync;
+use Noo\LaravelRemoteSync\Sync\Run;
+use Noo\LaravelRemoteSync\Sync\SyncFailure;
+use Symfony\Component\Console\Output\OutputInterface;
 use Throwable;
 
 class DoctorCommand extends Command
 {
     protected $signature = 'remote-sync:doctor
-        {remote? : Check a single remote (default: all configured remotes)}';
+        {remote? : Check a single remote (default: all configured remotes)} {--json : Return structured checks}';
 
     protected $description = 'Check local and remote prerequisites for remote-sync';
 
     protected bool $healthy = true;
 
+    private ?Run $report = null;
+
+    private string $side = 'local';
+
+    private function diagnose(Run $run, ?string $remote): void
+    {
+        if ($this->inspect($remote, $run) !== 0) {
+            throw new SyncFailure('checks_failed', 'Resolve failed checks before syncing.');
+        }
+        $run->success();
+    }
+
     public function handle(): int
     {
+        if ($this->option('json')) {
+            $run = new Run('doctor', true, storage_path(), fn () => null);
+
+            return $run->dispatch(fn () => $this->diagnose($run, $this->argument('remote')),
+                fn ($data) => $this->output->writeln($data, OutputInterface::OUTPUT_RAW), fn () => null);
+        }
+
+        return $this->inspect($this->argument('remote'));
+    }
+
+    private function inspect(?string $remote, ?Run $report = null): int
+    {
         $this->healthy = true;
+        $this->report = $report;
+        $this->side = 'local';
 
         $this->checkLocal();
 
         $registry = app(RemoteRegistry::class);
-        $names = $this->argument('remote') !== null
-            ? [$this->argument('remote')]
+        $names = $remote !== null
+            ? [$remote]
             : $registry->names();
 
         if ($names === []) {
@@ -38,9 +67,13 @@ class DoctorCommand extends Command
         }
 
         foreach ($names as $name) {
+            $this->side = 'remote:'.$name;
             $this->checkRemote($registry, $name);
         }
 
+        if ($report) {
+            return $this->healthy ? 0 : 1;
+        }
         $this->newLine();
 
         if ($this->healthy) {
@@ -56,8 +89,10 @@ class DoctorCommand extends Command
 
     protected function checkLocal(): void
     {
-        $this->newLine();
-        $this->components->info('Local environment');
+        if (! $this->report) {
+            $this->newLine();
+            $this->components->info('Local environment');
+        }
 
         $driver = Importer::localDriver();
 
@@ -107,8 +142,10 @@ class DoctorCommand extends Command
 
     protected function checkRemote(RemoteRegistry $registry, string $name): void
     {
-        $this->newLine();
-        $this->components->info("Remote [{$name}]");
+        if (! $this->report) {
+            $this->newLine();
+            $this->components->info("Remote [{$name}]");
+        }
 
         try {
             $remote = $registry->get($name);
@@ -173,12 +210,22 @@ class DoctorCommand extends Command
 
     protected function passCheck(string $check, string $detail): void
     {
+        if ($this->report) {
+            $this->report->result['checks'][] = ['side' => $this->side, 'check' => $check, 'ok' => true];
+
+            return;
+        }
         $this->components->twoColumnDetail($check, "<fg=green>OK</> {$detail}");
     }
 
     protected function failCheck(string $check, string $detail): void
     {
         $this->healthy = false;
+        if ($this->report) {
+            $this->report->result['checks'][] = ['side' => $this->side, 'check' => $check, 'ok' => false];
+
+            return;
+        }
         $this->components->twoColumnDetail($check, "<fg=red>FAIL</> {$detail}");
     }
 }

@@ -131,7 +131,7 @@ describe('remote-sync:doctor', function () {
     })->with([[null], [['driver' => 's3', 'root' => '/backup']]]);
 
     it('flags a database driver mismatch', function () {
-        fakeDoctorProcesses(probeOverrides: ['json' => ['driver' => 'pgsql']]);
+        fakeDoctorProcesses(probeOverrides: ['json' => ['driver' => 'pgsql', 'protocol' => 2]]);
 
         $this->artisan('remote-sync:doctor')
             ->expectsOutputToContain('does not match local mysql')

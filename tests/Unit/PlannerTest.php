@@ -125,16 +125,16 @@ describe('Planner', function () {
             ['app/backups/archive', false],
         ]);
 
-        it('always dry-runs with --delete so deletable files are discovered', function () {
-            Process::fake(['*' => Process::result(output: "*deleting   stale.jpg\n>f+++++++++ new.jpg")]);
+        it('only scans for deletions when requested', function () {
+            Process::fake(['*' => Process::result(output: '>f+++++++++ new.jpg')]);
 
             $plan = makePlanner()->pull(database: false, files: true, delete: false, paths: ['app']);
 
             Process::assertRan(fn ($process) => in_array('--dry-run', $process->command, true)
-                && in_array('--delete', $process->command, true));
+                && ! in_array('--delete', $process->command, true));
 
             expect($plan->delete)->toBeFalse()
-                ->and($plan->totalDeletions())->toBe(1)
+                ->and($plan->totalDeletions())->toBe(0)
                 ->and($plan->totalTransfers())->toBe(1);
         });
 
@@ -189,7 +189,7 @@ describe('Planner', function () {
 
             expect($plan->direction)->toBe(Direction::Push)
                 ->and($plan->tablesToSync)->toBe(['users'])
-                ->and($plan->tablesToTruncate)->toBe(['cache', 'jobs'])
+                ->and($plan->tablesToPreserve)->toBe(['cache', 'jobs'])
                 ->and($plan->backupName)->toStartWith('pre-push-');
         });
 

@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.0] - 2026-12-15
+
+### Breaking
+
+- Upgrade both endpoints together. PostgreSQL transfers now select objects in the first configured schema and require matching schema names. Recovery backups still cover the whole database.
+- Unattended pulls and pushes need a named remote and an explicit scope. Use `--files` with `--path`. Missing requested paths fail and applying file deletions requires an interactive terminal.
+- Production pushes require a remote named `production` or `prod`, its existing push permission and the new `allow_production_push` setting. See the [upgrade guide](https://github.com/jorisnoo/laravel-remote-sync/blob/0.9.0/UPGRADING.md).
+
+### Added
+
+- Use `--json` for machine-readable checks, plans and results. Review a preview and pass its `plan_id` with `--expect` before a JSON push, full pull or prune.
+- Sync and prune now lock the affected storage and save local receipts. Use `remote-sync:status` to inspect the last recorded step, recovery backup and any uncertain outcome.
+
+### Fixed
+
+- Check migration history before pushing. Stop before file transfers if database maintenance fails. Report extra or missing objects after loading a recovery backup.
+- Only filter users when the pull imported their data. Keep all rows if no address matches the filter.
+- Keep independent retention limits for downloads and recovery backups so a new transfer cannot displace a backup.
+
 ## [0.8.0] - 2026-11-19
 
 ### Breaking

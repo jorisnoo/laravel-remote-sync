@@ -175,7 +175,7 @@ describe('Importer', function () {
         beforeEach(function () {
             Schema::create('users', function ($table) {
                 $table->increments('id');
-                $table->string('email');
+                $table->string('email')->nullable();
             });
             DB::table('users')->insert([
                 ['email' => 'keep@acme.test'],
@@ -219,6 +219,17 @@ describe('Importer', function () {
 
             expect((new Importer)->filterUsers()['kept'])->toBe(2)
                 ->and(DB::table('users')->orderBy('id')->pluck('email')->all())->toBe(['keep@acme.test', 'A_%!\\name@acme.test']);
+        });
+
+        it('requires a real match before removing unmatched users including null emails', function () {
+            DB::table('users')->insert(['email' => null]);
+            config()->set('remote-sync.filter_users', ['absent@example.test']);
+            expect((new Importer)->filterUsers()['skipped'])->toBeTrue()
+                ->and(DB::table('users')->count())->toBe(4);
+
+            config()->set('remote-sync.filter_users', ['*@acme.test']);
+            expect((new Importer)->filterUsers())->toBe(['kept' => 2, 'deleted' => 2, 'skipped' => false])
+                ->and(DB::table('users')->whereNull('email')->count())->toBe(0);
         });
 
         it('refuses to delete every user when nothing matches', function () {

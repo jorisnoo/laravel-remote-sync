@@ -40,7 +40,7 @@ class Importer
     {
         return array_values(array_diff(
             config('remote-sync.exclude_tables', []),
-            self::PROTECTED_TABLES
+            [...self::PROTECTED_TABLES, Inventory::migrationsTable(), DB::connection()->getTablePrefix().Inventory::migrationsTable()]
         ));
     }
 
@@ -83,9 +83,14 @@ class Importer
                 throw new RuntimeException('Snapshot contains no SQL.');
             }
 
-            return $driver === 'mysql'
+            $result = $driver === 'mysql'
                 ? $this->importViaMysql($sql, $timeout, $dropTables)
                 : $this->importViaPsql($path, $timeout, $dropTables);
+            if ($result->successful()) {
+                Inventory::checkRecovery($path);
+            }
+
+            return $result;
         } finally {
             fclose($sql);
         }
@@ -151,8 +156,8 @@ class Importer
             // and run the drops through psql in the very same transaction.
             $tables = $db->selectFromWriteConnection(<<<'SQL'
                 SELECT schemaname, tablename, format('%I.%I', schemaname, tablename) AS identifier
-                FROM pg_catalog.pg_tables WHERE schemaname = ANY(current_schemas(false))
-                SQL);
+                FROM pg_catalog.pg_tables WHERE schemaname = ?
+                SQL, [$db->getSchemaBuilder()->getCurrentSchemaName()]);
             $keep = $connection['dont_drop'] ?? ['spatial_ref_sys'];
             $drop = [];
             foreach ($tables as $table) {
@@ -188,15 +193,24 @@ class Importer
      *
      * @return array{kept: int, deleted: int, skipped: bool}|null null when filtering is not configured
      */
-    public function filterUsers(): ?array
+    public function filterUsers(?array $filterUsers = null): ?array
     {
-        $filterUsers = config('remote-sync.filter_users', false);
+        $filterUsers ??= config('remote-sync.filter_users', false);
 
         if (! is_array($filterUsers) || $filterUsers === []) {
             return null;
         }
 
         $usersTable = config('auth.providers.users.table', 'users');
+
+        if (self::localDriver() === 'pgsql') {
+            $builder = DB::connection()->getSchemaBuilder();
+            [$schema, $table] = $builder->parseSchemaAndTable($usersTable, true);
+            if ($schema !== $builder->getCurrentSchemaName()) {
+                throw new RuntimeException('The users table is outside the synced schema.');
+            }
+            $usersTable = $schema.'.'.$table;
+        }
 
         if (! Schema::hasTable($usersTable)) {
             return null;
@@ -210,22 +224,22 @@ class Importer
         );
 
         return DB::transaction(function () use ($usersTable, $patterns) {
-            $query = DB::table($usersTable);
-            foreach ($patterns as $pattern) {
-                $query->whereRaw("lower(email) NOT LIKE lower(?) ESCAPE '!'", [$pattern]);
+            $matches = static function ($query) use ($patterns) {
+                foreach ($patterns as $pattern) {
+                    $query->orWhereRaw("lower(email) LIKE lower(?) ESCAPE '!'", [$pattern]);
+                }
+            };
+
+            $users = DB::table($usersTable);
+            $kept = (clone $users)->where($matches)->count();
+            if ($kept === 0) {
+                return ['kept' => 0, 'deleted' => 0, 'skipped' => $users->exists()];
             }
 
-            $toDelete = $query->count();
-            $total = DB::table($usersTable)->count();
-            $kept = $total - $toDelete;
+            // NULL is neither LIKE nor NOT LIKE. It never matches an email filter.
+            $deleted = $users->whereNull('email')->orWhereNot($matches)->delete();
 
-            if ($kept === 0 && $toDelete > 0) {
-                return ['kept' => 0, 'deleted' => 0, 'skipped' => true];
-            }
-
-            $query->delete();
-
-            return ['kept' => $kept, 'deleted' => $toDelete, 'skipped' => false];
+            return ['kept' => $kept, 'deleted' => $deleted, 'skipped' => false];
         });
     }
 }

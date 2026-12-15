@@ -6,6 +6,39 @@
 
 Pull a remote Laravel app's database and storage files to your local machine, or push them the other way. Both ends use native database clients, the configured snapshots disk and rsync over SSH.
 
+## Agent workflow
+
+Install the same revision on both ends. Database sync requires MySQL or PostgreSQL with the same driver on both ends. Run from the local project root. Use the exact remote name and select `--database`, `--files` or both.
+
+```sh
+php artisan remote-sync:doctor production --json
+php artisan remote-sync:pull production --database --dry-run --json
+php artisan remote-sync:pull production --database --force --json
+php artisan remote-sync:pull production --files --path=app --dry-run --json
+```
+
+For a push, prune or `--full` pull, review the preview first. Set `PLAN_ID` to its `plan_id` and keep all scope options identical.
+
+```sh
+php artisan remote-sync:push staging --database --dry-run --json
+php artisan remote-sync:push staging --database --force --expect="$PLAN_ID" --json
+php artisan remote-sync:prune --local --keep=5 --dry-run --json
+php artisan remote-sync:status "$RUN_ID" --json
+```
+
+- Use exactly one of `--dry-run` and `--force` for JSON pull, push and prune. JSON prune requires `--local` or `--remote` or both. Include the remote name only with `--remote`.
+- A plan binds the operation to its endpoints, deployment, configuration and inventory. Live rows and file contents can still change. On `plan_changed`, review a new preview. A routine pull can also use `--expect`.
+- Push requires `push` enabled on that remote. A target reporting `production` or `prod` also requires a remote named `production` or `prod` and top-level `'allow_production_push' => true` in local configuration. Both permissions default to off.
+- JSON mode requires database backups. File deletion can only be applied interactively. Use one storage-relative `--path` per call for portability. A missing explicit path fails. Missing configured defaults appear in `plan.skipped_paths`. A files-only run needs at least one existing source.
+
+### Reading the result
+
+Stdout contains one JSON object with `version: 1`, `run_id`, `action` and `status`. Preview returns `planned` with a `plan` and `plan_id`. Exit 0 means a valid preview, successful check, `completed` or `unchanged`. Invalid requests return 2. Operational failures return 1. An interrupted process can return a signal exit code.
+
+Read `error.code`, `error.step` and `next` before retrying. For example, `partial` with `database: imported` and `maintenance_failed` means the database changed. Finish maintenance before syncing files separately. Check `backup` and `cleanup_failed` for recovery and leftover artifacts. Never repeat an import to retry cleanup.
+
+Apply saves a local receipt at `storage/.remote-sync/<run_id>.json`. Status reads the last recorded state and returns nonzero for an incomplete run. Sync locks local storage, plus remote storage for pushes and database pulls. Prune locks the sides it touches. Keep storage shared across deployments. If output is lost, check `storage/.remote-sync/active/owner` and the receipt. After `unknown` or an abandoned `running` step, verify the processes, destination and backup on both ends before clearing any matching stale lock. No automatic retries or lock expiration.
+
 ## Requirements
 
 Locally:
@@ -17,7 +50,7 @@ Locally:
 
 On each remote:
 
-- Install the matching `jorisnoo/laravel-remote-sync` 0.8 release as a normal dependency (not `require-dev`); it requires `spatie/laravel-db-snapshots` >= 2.7. Tinker is not required.
+- Install the matching `jorisnoo/laravel-remote-sync` revision as a normal dependency. It requires `spatie/laravel-db-snapshots` >= 2.7. Tinker is not required.
 - Install Bash, `rsync`, `gzip` and the native dump and restore clients for the remote database.
 - A PHP binary that satisfies the app. The default `php` is tried first, then versioned binaries (`php8.5`, `php8.4`, ...). You can also pin one with `php_binary` in the config.
 
@@ -66,7 +99,7 @@ return [
         'production' => [
             'host' => env('REMOTE_SYNC_PRODUCTION_HOST'),
             'path' => env('REMOTE_SYNC_PRODUCTION_PATH'),
-            'push' => (bool) env('REMOTE_SYNC_PRODUCTION_PUSH', false),
+            'push' => env('REMOTE_SYNC_PRODUCTION_PUSH', false),
             // 'php_binary' => '/usr/bin/php8.4',
         ],
     ],
@@ -105,20 +138,20 @@ Add more remotes by repeating the pattern - the env var names follow the remote'
 php artisan remote-sync:pull
 ```
 
-Interactively this asks at most three things: which remote (only when several are configured), what to pull (database, files, or both), and one final confirmation - after showing you a plan of exactly what will happen: which tables are imported and truncated, which files are transferred, what a `--delete` pass would remove, and which backup is created.
-
-Everything else is a flag:
+With a terminal, choose a remote and scope, then confirm the plan. Without a terminal, supply the remote, scope and either a preview or confirmation.
 
 | Flag | Effect |
 | --- | --- |
-| `--database` / `--files` | Select the scope (skips the prompt; neither means both) |
+| `--database` / `--files` | Select one or both scopes |
 | `--full` | Import all tables, dropping local tables first |
-| `--no-backup` | Skip the local `pre-pull-*` backup snapshot |
+| `--no-backup` | Skip the local `pre-pull-*` backup in text mode only |
 | `--keep-snapshot` | Keep the downloaded snapshot file after import |
 | `--delete` | Delete local files that no longer exist on the remote |
 | `--path=app/public` | Sync only specific storage-relative paths (repeatable) |
 | `--dry-run` | Print the plan and exit without changing anything |
 | `--force` / `-f` | Answer the final confirmation with yes |
+
+PostgreSQL transfers use the first configured schema on both ends. Its name must match. Upgrade both endpoints together. Even with `--full`, other schemas are left alone. Safety backups still cover the whole database. A transfer includes relations in that schema, so any custom types and functions they depend on must already exist on the destination.
 
 A standard pull creates a full local backup, dumps the remote database, and downloads and verifies the snapshot. Excluded tables arrive with their schema but no data, including on the first pull. Local-only tables remain unless `--full` is set. After import the command runs `migrate --force` and `optimize:clear`; failure stops the sync with a non-zero exit status.
 
@@ -126,15 +159,9 @@ PostgreSQL dumps omit ownership and grants and load in one transaction. If a loc
 
 Sync uses the app's default database connection and its own dump options, not `db-snapshots.extraOptions`, `tables`, `exclude` or custom `dump` options. MySQL uses a single transaction, quick reads and no table locks. Use transactional tables and avoid concurrent DDL during dumps.
 
-Deletion is strictly opt-in: `--force` never implies `--delete`, and the plan preview tells you how many local-only files a `--delete` pass would remove before you commit to anything.
+Only `--delete` previews destination-only file removals. Applying them requires a terminal.
 
-For a cron or CI refresh:
-
-```bash
-php artisan remote-sync:pull production --database --files --force
-```
-
-Without `--force`, non-interactive runs print the plan and exit with an error, so a misconfigured cron line cannot sync anything by accident.
+Recovery backups include a list of tables, views and PostgreSQL sequences in the primary schema. After loading one, the command reports missing or extra objects and exits unsuccessfully if the lists differ. Review extra objects separately. Loading a backup does not remove every object created since the backup.
 
 ## Pushing
 
@@ -148,11 +175,11 @@ php artisan remote-sync:push staging --database
 - Non-interactive runs must state the scope explicitly (`--database` and/or `--files`).
 - The interactive confirmation requires typing `yes`.
 
-A database push backs up the remote first (`pre-push-*`), uploads a local snapshot, loads it on the remote without dropping tables (excluded tables are preserved), and runs remote migrations. If the load fails, the restore command for the remote backup is printed. Flags mirror pull: `--no-backup`, `--delete`, `--path=`, `--dry-run`, `--force`.
+A database push checks migration history against the deployed code, backs up the remote first (`pre-push-*`), uploads a local snapshot, loads it on the remote without dropping tables (excluded tables are preserved), and runs remote migrations. If the load fails, the restore command for the remote backup is printed. Flags mirror pull: `--no-backup`, `--delete`, `--path=`, `--dry-run`, `--force`.
 
 ## Pruning snapshots
 
-Transfer snapshots are removed automatically after each run, but backups (`pre-pull-*`, `pre-push-*`) accumulate:
+Prune retains the newest snapshots separately for each prefix on each side. Kept downloads never count against the backup limit.
 
 ```bash
 php artisan remote-sync:prune                      # local + remote, keep the 5 newest
@@ -168,8 +195,8 @@ Prune only touches snapshots created by this package (`remote-sync-*`, `pre-pull
 - One plan preview and one confirmation before anything changes; `--dry-run` everywhere.
 - A full backup is created by default in either direction. After a backup succeeds its restore command is included with any subsequent step failure.
 - SSH uses strict host-key checking on every connection, including rsync. For an unknown host, connect separately with SSH and compare the fingerprint against one obtained independently; the sync commands never enroll new keys.
-- Interrupting a run (Ctrl+C) removes temporary snapshots on both sides.
-- `filter_users` matches emails case-insensitively; only `*` is a wildcard. Filtering refuses to act when no users would remain.
+- A failed pull restore keeps the local download. An uncertain remote restore keeps the remote transfer for inspection.
+- `filter_users` runs only if the users table was imported with data. It matches emails case-insensitively; only `*` is a wildcard. Filtering skips deletion when no email matches. Once an email matches, rows without an email are removed along with other nonmatches.
 
 ## Security notes
 

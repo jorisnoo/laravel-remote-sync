@@ -5,8 +5,13 @@ namespace Noo\LaravelRemoteSync\Commands;
 use Illuminate\Console\Command;
 use Noo\LaravelRemoteSync\Commands\Concerns\ResolvesRemote;
 use Noo\LaravelRemoteSync\Remotes\Connection;
+use Noo\LaravelRemoteSync\Remotes\Probe;
+use Noo\LaravelRemoteSync\Remotes\RemoteRegistry;
 use Noo\LaravelRemoteSync\Snapshots\Snapshots;
-use Throwable;
+use Noo\LaravelRemoteSync\Sync\Pruner;
+use Noo\LaravelRemoteSync\Sync\Run;
+use Noo\LaravelRemoteSync\Sync\SyncFailure;
+use Symfony\Component\Console\Output\OutputInterface;
 
 use function Laravel\Prompts\confirm;
 
@@ -20,6 +25,8 @@ class PruneCommand extends Command
         {--remote : Only prune remote snapshots}
         {--keep=5 : Number of most recent snapshots to keep}
         {--all : Also prune snapshots not created by this package}
+        {--json : Return a JSON plan or result}
+        {--expect= : Require a matching plan_id}
         {--dry-run : Show what would be deleted without deleting}
         {--f|force : Answer the confirmation with yes}';
 
@@ -27,182 +34,84 @@ class PruneCommand extends Command
 
     public function handle(): int
     {
-        try {
-            return $this->prune();
-        } catch (Throwable $e) {
-            $this->components->error($e->getMessage() ?: $e::class);
+        $run = new Run('prune', $this->option('json'), storage_path(), fn ($label) => $this->line($label));
 
-            return self::FAILURE;
-        }
+        return $run->dispatch(fn () => $this->prune($run, $this->argument('remote')),
+            fn ($data) => $this->output->writeln($data, OutputInterface::OUTPUT_RAW),
+            fn ($message) => $this->components->error($message));
     }
 
-    private function prune(): int
+    private function report(string $message): void
     {
-        $pruneLocal = $this->option('local') || ! $this->option('remote');
-        $pruneRemote = $this->option('remote') || ! $this->option('local');
-        $keep = (string) $this->option('keep');
-        if (! ctype_digit($keep)) {
-            $this->components->error(__('remote-sync::messages.errors.invalid_keep'));
+        $this->line($message);
+    }
 
-            return self::FAILURE;
+    private function prune(Run $run, ?string $name): void
+    {
+        $local = $this->option('local');
+        $remote = $this->option('remote');
+        $preview = $this->option('dry-run');
+        $force = $this->option('force');
+        $expect = $this->option('expect');
+        $raw = $this->option('keep');
+        $all = $this->option('all');
+        if ((! is_string($raw) && ! is_int($raw)) || ! ctype_digit((string) $raw)) {
+            throw SyncFailure::usage('--keep must be a non-negative integer.');
         }
-        $keep = (int) $keep;
-
-        $localVictims = $pruneLocal ? $this->prunable(Snapshots::listLocal(), $keep) : [];
-
-        $snapshots = null;
-        $remoteName = null;
-        $remoteVictims = [];
-
-        $remoteOptional = ! $this->option('remote') && $this->argument('remote') === null;
-        $remote = $pruneRemote ? $this->resolveRemote(warnOnFailure: $remoteOptional) : null;
-
-        if ($pruneRemote && $remote === null) {
-            if (! $remoteOptional) {
-                return self::FAILURE;
+        $run->validate($preview, $force, $expect, true);
+        if ($run->json && (! $local && ! $remote || $remote !== ($name !== null))) {
+            throw SyncFailure::usage('Choose --local and/or --remote. Supply a remote name only with --remote.');
+        }
+        $connection = $info = $snapshots = null;
+        if ($remote || ! $local) {
+            $optional = ! $remote && $name === null;
+            $target = $run->json ? app(RemoteRegistry::class)->get($name) : $this->resolveRemote($optional);
+            if (! $target && ! $optional) {
+                throw new SyncFailure('invalid_remote', 'Check the requested remote.');
             }
-
-            $this->components->warn(__('remote-sync::messages.warnings.skipping_remote_prune'));
-        }
-
-        if ($remote !== null) {
-            $connection = new Connection($remote);
-
-            if (! $this->verifyHostKey($connection)) {
-                return self::FAILURE;
+            if (! $target) {
+                $this->report('No remote selected, pruning local snapshots only.');
             }
-
-            $info = $this->probeRemote($connection);
-
-            if ($info === null) {
-                return self::FAILURE;
-            }
-
-            if ($info->snapshotDir === '') {
-                $this->components->error("Cannot prune [{$remote->name}]: could not determine a local snapshots directory on the remote.");
-
-                return self::FAILURE;
-            }
-
-            $remoteName = $remote->name;
-            $snapshots = app(Snapshots::class, ['connection' => $connection, 'info' => $info]);
-            $remoteVictims = $this->prunable($snapshots->listRemote(), $keep);
-        }
-
-        if ($localVictims === [] && $remoteVictims === []) {
-            $this->components->info(__('remote-sync::messages.info.nothing_to_prune', ['keep' => $keep]));
-
-            return self::SUCCESS;
-        }
-
-        $this->renderVictims($localVictims, $remoteVictims, $remoteName, $keep);
-
-        if ($this->option('dry-run')) {
-            $this->components->info(__('remote-sync::messages.info.dry_run_done'));
-
-            return self::SUCCESS;
-        }
-
-        if (! $this->confirmPrune(count($localVictims) + count($remoteVictims))) {
-            if ($this->isInteractive()) {
-                $this->components->info(__('remote-sync::messages.info.operation_cancelled'));
-
-                return self::SUCCESS;
-            }
-
-            return self::FAILURE;
-        }
-
-        $failures = 0;
-
-        foreach ($localVictims as $snapshot) {
-            if (! Snapshots::deleteLocal($snapshot['name'])) {
-                $this->components->warn(__('remote-sync::messages.errors.failed_delete_snapshot', ['name' => $snapshot['name']]));
-                $failures++;
+            if ($target) {
+                $connection = new Connection($target);
+                $connection->checkHostKey();
+                $info = (new Probe)->run($connection);
+                if ($info->snapshotDir === '') {
+                    throw new SyncFailure('missing_disk', 'Cannot prune without a remote snapshot directory.');
+                }
+                $snapshots = app(Snapshots::class, compact('connection', 'info'));
             }
         }
+        $pruner = new Pruner((int) $raw, $all, $local || ! $remote, $connection, $info, $snapshots);
+        $pruner->execute($run, $preview, $expect, function (array $names) use ($preview, $force) {
+            $count = count($names['local']) + count($names['remote']);
+            foreach ($names as $side => $files) {
+                foreach ($files as $file) {
+                    $this->report("{$side}  {$file}");
+                }
+            }
+            if ($count === 0) {
+                $this->report('Nothing to prune.');
 
-        if ($localVictims !== []) {
-            $deleted = count($localVictims) - $failures;
-            $this->components->info(trans_choice('remote-sync::messages.info.deleted_local_snapshots', $deleted, ['count' => $deleted]));
-        }
+                return true;
+            }
+            if ($preview) {
+                $this->report('Dry run - nothing was changed.');
 
-        $remoteFailures = 0;
+                return true;
+            }
+            if (! $force && ! $this->isInteractive()) {
+                throw new SyncFailure('confirmation_required', 'Confirmation required: re-run with --force.');
+            }
 
-        if ($snapshots !== null) {
-            foreach ($remoteVictims as $snapshot) {
-                if (! $snapshots->deleteRemote($snapshot['name'])->successful()) {
-                    $this->components->warn(__('remote-sync::messages.errors.failed_delete_snapshot', ['name' => $snapshot['name']]));
-                    $remoteFailures++;
+            return $force || confirm(label: "Delete {$count} snapshots?", default: false);
+        });
+        if (! $run->json) {
+            foreach ($run->result['deleted'] as $side => $count) {
+                if ($count > 0) {
+                    $this->report("Deleted {$count} {$side} snapshot".($count === 1 ? '.' : 's.'));
                 }
             }
         }
-
-        if ($remoteVictims !== []) {
-            $deleted = count($remoteVictims) - $remoteFailures;
-            $this->components->info(trans_choice('remote-sync::messages.info.deleted_remote_snapshots', $deleted, ['count' => $deleted]));
-        }
-
-        return ($failures + $remoteFailures) > 0 ? self::FAILURE : self::SUCCESS;
-    }
-
-    /**
-     * Keep the N most recent snapshots and return the rest. Snapshots not
-     * created by this package are left alone unless --all is given.
-     *
-     * @param  array<int, array{name: string, path: string, mtime: int}>  $snapshots
-     * @return array<int, array{name: string, path: string, mtime: int}>
-     */
-    protected function prunable(array $snapshots, int $keep): array
-    {
-        if (! $this->option('all')) {
-            $snapshots = array_values(array_filter(
-                $snapshots,
-                fn (array $snapshot) => Snapshots::isOwnSnapshot($snapshot['name'])
-            ));
-        }
-
-        return array_slice($snapshots, $keep);
-    }
-
-    /**
-     * @param  array<int, array{name: string, path: string, mtime: int}>  $localVictims
-     * @param  array<int, array{name: string, path: string, mtime: int}>  $remoteVictims
-     */
-    protected function renderVictims(array $localVictims, array $remoteVictims, ?string $remoteName, int $keep): void
-    {
-        if ($localVictims !== []) {
-            $this->components->info(__('remote-sync::messages.info.local_prune_header', ['keep' => $keep]));
-
-            foreach ($localVictims as $snapshot) {
-                $this->components->twoColumnDetail($snapshot['name'], date('Y-m-d H:i:s', $snapshot['mtime']));
-            }
-        }
-
-        if ($remoteVictims !== []) {
-            $this->components->info(__('remote-sync::messages.info.remote_prune_header', ['name' => $remoteName, 'keep' => $keep]));
-
-            foreach ($remoteVictims as $snapshot) {
-                $this->components->twoColumnDetail($snapshot['name'], date('Y-m-d H:i:s', $snapshot['mtime']));
-            }
-        }
-    }
-
-    protected function confirmPrune(int $count): bool
-    {
-        if ($this->option('force')) {
-            return true;
-        }
-
-        if (! $this->isInteractive()) {
-            $this->components->error(__('remote-sync::messages.errors.confirmation_required'));
-
-            return false;
-        }
-
-        return confirm(
-            label: trans_choice('remote-sync::prompts.confirm.prune', $count, ['count' => $count]),
-            default: true,
-        );
     }
 }

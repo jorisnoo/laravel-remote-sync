@@ -12,7 +12,7 @@ class SnapshotDump
      * @param  list<string>  $exclude  Tables to leave untouched on push.
      * @param  list<string>  $empty  Tables to transfer without rows on pull.
      */
-    public function create(string $name, array $exclude = [], array $empty = []): void
+    public function create(string $name, array $exclude = [], array $empty = [], bool $backup = false): void
     {
         $path = Snapshots::localPath($name);
 
@@ -25,27 +25,31 @@ class SnapshotDump
         $host = (string) ($config['host'] ?? 'localhost');
         $password = (string) ($config['password'] ?? '');
 
+        $selected = [];
+        if (! $backup) {
+            $inventory = Inventory::capture(app(Importer::class));
+            $selected = array_diff([...$inventory['tables'], ...$inventory['views']], $exclude);
+            foreach ($inventory['sequences'] as $sequence => $owner) {
+                if (! in_array($owner, $exclude, true)) {
+                    $selected[] = (string) $sequence;
+                }
+            }
+            if (! $selected) {
+                throw new RuntimeException('No database objects selected for transfer.');
+            }
+        }
+
         if ($connection->getDriverName() === 'pgsql') {
             $args = ['pg_dump', '--no-password', '--clean', '--if-exists', '--no-owner', '--no-privileges',
                 '--host='.$host, '--port='.($config['port'] ?? 5432), '--username='.$user];
             $pattern = static fn (string $schema, string $table): string => '"'.str_replace('"', '""', $schema).'"."'.str_replace('"', '""', $table).'"';
+            if (! $backup) {
+                foreach ($selected as $relation) {
+                    $args[] = '--table='.$pattern($namespace, $relation);
+                }
+            }
             foreach ($empty as $table) {
                 $args[] = '--exclude-table-data='.$pattern($namespace, $table);
-            }
-            foreach ($exclude as $table) {
-                $args[] = '--exclude-table='.$pattern($namespace, $table);
-            }
-            if ($exclude !== []) {
-                // pg_dump -T excludes a table but not its owned serial/identity sequences.
-                $sequences = $connection->select('SELECT ns.nspname, s.relname FROM pg_class s
-                    JOIN pg_namespace ns ON ns.oid = s.relnamespace
-                    JOIN pg_depend d ON d.objid = s.oid AND d.classid = \'pg_class\'::regclass AND d.deptype IN (\'a\', \'i\')
-                    JOIN pg_class t ON t.oid = d.refobjid
-                    WHERE s.relkind = \'S\' AND t.relnamespace = current_schema()::regnamespace AND t.relname IN ('
-                    .implode(',', array_fill(0, count($exclude), '?')).')', $exclude);
-                foreach ($sequences as $sequence) {
-                    $args[] = '--exclude-table='.$pattern($sequence->nspname, $sequence->relname);
-                }
             }
             $passes = [[...$args, '--dbname='.$database]];
             $env = ['PGPASSWORD' => $password];
@@ -67,7 +71,9 @@ class SnapshotDump
             }
             $ignore = array_map(static fn (string $t): string => "--ignore-table={$database}.{$t}", [...$exclude, ...$empty]);
             // Oracle mysqldump has no --ignore-table-data. Each pass is a gzip member.
-            $passes = [[...$args, ...$ignore, '--', $database]];
+            $names = $backup ? [] : array_values(array_diff($selected, $empty));
+            // An empty positional table list would make mysqldump copy the whole database.
+            $passes = $backup || $names !== [] ? [[...$args, ...$ignore, '--', $database, ...$names]] : [];
             if ($empty !== []) {
                 $empty = array_values(array_intersect($empty, $schema->getTableListing($namespace, schemaQualified: false)));
             }
@@ -96,6 +102,9 @@ class SnapshotDump
                 if (! $result->successful()) {
                     throw new RuntimeException('Dump failed: '.trim($result->errorOutput()));
                 }
+            }
+            if ($backup) {
+                Inventory::appendToBackup($temp);
             }
             // Never overwrite an existing backup or expose an incomplete one.
             if (! link($temp, $path)) {

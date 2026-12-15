@@ -1,5 +1,22 @@
 # Upgrading
 
+## 0.8 to 0.9
+
+1. Pause scheduled syncs and upgrade both endpoints to `jorisnoo/laravel-remote-sync:^0.9`. Install the package as a regular dependency on the remote. Keep your existing snapshots disk.
+2. Use the same database driver on both ends. For PostgreSQL, check that the first schema in each search path has the same name. Transfers include its tables, views and sequences. Install any required types and functions on the destination first. Other schemas stay outside the transfer, even with `--full`.
+3. Pass the exact remote and `--database`, `--files` or both to unattended commands. Use `--files --path=app/public` for one directory. An explicit missing path fails the run. Move any `--delete` operation to an interactive terminal.
+4. Check the migration history and deployed migrations before a push. Production pushes also require a remote named `production` or `prod` with `push` enabled and top-level `'allow_production_push' => true` in the local sync configuration. The existing `allow_production` setting controls running the command from production.
+5. Run the checks and preview the first pull before resuming automation.
+
+```sh
+php artisan remote-sync:doctor staging --json
+php artisan remote-sync:pull staging --database --dry-run --json
+```
+
+JSON mode requires backups. Use exactly one of `--dry-run` or `--force`. For push, prune and `--full` pull, review the preview and supply its `plan_id` as `--expect` on apply. Prune now keeps the requested count separately for each snapshot type.
+
+Keep `storage/.remote-sync` private and shared across releases on each host. If a run stops, read `php artisan remote-sync:status <run_id> --json` before retrying. Check the destination and any active processes before clearing a stale lock. An imported database may only need maintenance or file sync. See the [agent workflow](README.md#agent-workflow).
+
 ## 0.7 to 0.8
 
 - Laravel 11 is no longer supported. Upgrade both applications to Laravel 12 or 13 on PHP 8.3+ before installing 0.8.

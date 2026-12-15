@@ -63,7 +63,7 @@ describe('remote-sync:push', function () {
         });
 
         it('aborts on a database driver mismatch', function () {
-            fakeSyncProcesses(probeOverrides: ['json' => ['driver' => 'pgsql']]);
+            fakeSyncProcesses(probeOverrides: ['json' => ['driver' => 'pgsql', 'protocol' => 2]]);
             $snapshots = mockSnapshots();
             $snapshots->shouldNotReceive('createRemote');
             mockImporter();

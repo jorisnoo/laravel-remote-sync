@@ -4,12 +4,14 @@ namespace Noo\LaravelRemoteSync\Commands;
 
 use Illuminate\Console\Command;
 use Noo\LaravelRemoteSync\Snapshots\Importer;
+use Noo\LaravelRemoteSync\Snapshots\Snapshots;
 use Throwable;
 
 class LoadCommand extends Command
 {
     protected $signature = 'remote-sync:load
         {name : Snapshot name on the configured local snapshots disk (without .sql.gz)}
+        {--schema= : Verify the configured PostgreSQL schema before transfer}
         {--f|force : Restore without confirmation}';
 
     protected $description = 'Restore a compressed database snapshot with the native database client';
@@ -31,6 +33,7 @@ class LoadCommand extends Command
         }
 
         try {
+            Snapshots::checkSchema($this->option('schema'));
             $result = $importer->import($this->argument('name'));
 
             if ($result->failed()) {

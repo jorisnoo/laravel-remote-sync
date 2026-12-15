@@ -55,6 +55,7 @@ class Probe
             .'if [ -d "$BASE/current" ]; then WORK="$BASE/current"; ATOMIC=1; else WORK="$BASE"; ATOMIC=0; fi; '
             ."cd \"\$WORK\" || { echo {$marker}; exit 1; }; "
             .'echo "ATOMIC=$ATOMIC"; '
+            .'echo "RELEASE=$(pwd -P)"; '
             ."PHP=''; for candidate in {$escapedCandidates}; do "
             .'if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -r \'if (file_exists("vendor/composer/platform_check.php")) { require "vendor/composer/platform_check.php"; }\' >/dev/null 2>&1; then PHP="$candidate"; break; fi; '
             .'done; '
@@ -67,6 +68,8 @@ class Probe
 
     protected function parse(string $output, Remote $remote): RemoteInfo
     {
+        $details = [];
+        $release = null;
         $atomic = false;
         $phpBinary = null;
         $hasRsync = false;
@@ -80,7 +83,9 @@ class Probe
         foreach (preg_split('/\r?\n/', $output) ?: [] as $line) {
             $line = trim($line);
 
-            if (str_starts_with($line, 'ATOMIC=')) {
+            if (str_starts_with($line, 'RELEASE=')) {
+                $release = substr($line, 8);
+            } elseif (str_starts_with($line, 'ATOMIC=')) {
                 $atomic = substr($line, strlen('ATOMIC=')) === '1';
             } elseif (str_starts_with($line, 'PHP=')) {
                 $value = substr($line, strlen('PHP='));
@@ -93,6 +98,7 @@ class Probe
                 $decoded = json_decode(substr($line, strlen(self::JSON_MARKER)), true);
 
                 if (is_array($decoded)) {
+                    $details = $decoded;
                     $protocol = is_int($decoded['protocol'] ?? null) ? $decoded['protocol'] : null;
                     $snapshotsVersion = is_string($decoded['snapshots_version'] ?? null) ? $decoded['snapshots_version'] : null;
                     $driver = is_string($decoded['driver'] ?? null) ? $decoded['driver'] : null;
@@ -110,10 +116,17 @@ class Probe
         $isAtomic = $atomic || $endsWithCurrent;
         $workingPath = ($atomic && ! $endsWithCurrent) ? "{$remote->path}/current" : $remote->path;
 
+        if ($release !== null && (! preg_match('~\A/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\z~', $release)
+            || array_intersect(explode('/', $release), ['.', '..']))) {
+            throw new RuntimeException('Cannot resolve a safe absolute release path.');
+        }
+
         return new RemoteInfo(
             phpBinary: $phpBinary,
             isAtomic: $isAtomic,
-            workingPath: $workingPath,
+            workingPath: $release ?? $workingPath,
+            release: $release,
+            details: $details,
             snapshotDir: $snapshotDir ?? '',
             driver: $driver,
             tables: $tables,

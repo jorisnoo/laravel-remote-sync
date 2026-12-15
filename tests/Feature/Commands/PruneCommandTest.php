@@ -132,7 +132,9 @@ describe('remote-sync:prune', function () {
         createLocalSnapshots([
             'remote-sync-newest' => 10,
             'remote-sync-middle' => 20,
-            'pre-pull-old' => 30,
+            'remote-sync-third' => 30,
+            'remote-sync-fourth' => 35,
+            'pre-pull-old' => 38,
             'pre-push-oldest' => 40,
         ]);
 
@@ -140,7 +142,7 @@ describe('remote-sync:prune', function () {
             ->expectsOutputToContain('Deleted 2 local snapshots.')
             ->assertSuccessful();
 
-        expect(localSnapshotNames())->toBe(['remote-sync-newest', 'remote-sync-middle']);
+        expect(localSnapshotNames())->toBe(['remote-sync-newest', 'remote-sync-middle', 'pre-pull-old', 'pre-push-oldest']);
     });
 
     it('leaves snapshots it did not create alone', function () {
@@ -153,19 +155,20 @@ describe('remote-sync:prune', function () {
         $this->artisan('remote-sync:prune', ['--local' => true, '--keep' => 1, '--force' => true])
             ->assertSuccessful();
 
-        expect(localSnapshotNames())->toBe(['remote-sync-a', 'my-precious-snapshot']);
+        expect(localSnapshotNames())->toBe(['remote-sync-a', 'my-precious-snapshot', 'pre-pull-b']);
     });
 
     it('prunes foreign snapshots too with --all', function () {
         createLocalSnapshots([
             'remote-sync-a' => 10,
             'my-precious-snapshot' => 20,
+            'older-foreign' => 30,
         ]);
 
         $this->artisan('remote-sync:prune', ['--local' => true, '--keep' => 1, '--all' => true, '--force' => true])
             ->assertSuccessful();
 
-        expect(localSnapshotNames())->toBe(['remote-sync-a']);
+        expect(localSnapshotNames())->toBe(['remote-sync-a', 'my-precious-snapshot']);
     });
 
     it('deletes nothing on a dry run', function () {
@@ -213,10 +216,11 @@ describe('remote-sync:prune', function () {
         $snapshots = mockSnapshots();
         $snapshots->shouldReceive('listRemote')->andReturn([
             ['name' => 'remote-sync-new', 'path' => '/s/remote-sync-new.sql.gz', 'mtime' => time() - 10],
+            ['name' => 'pre-push-new', 'path' => '/s/pre-push-new.sql.gz', 'mtime' => time() - 15],
             ['name' => 'pre-push-old', 'path' => '/s/pre-push-old.sql.gz', 'mtime' => time() - 20],
             ['name' => 'someone-elses', 'path' => '/s/someone-elses.sql.gz', 'mtime' => time() - 30],
         ]);
-        $snapshots->shouldReceive('deleteRemote')->once()->with('pre-push-old')->andReturn(Process::result());
+        $snapshots->shouldReceive('pruneRemoteFile')->once()->with('/s/pre-push-old.sql.gz')->andReturn(Process::result());
 
         $this->artisan('remote-sync:prune', ['--remote' => true, '--keep' => 1, '--force' => true])
             ->expectsOutputToContain('Deleted 1 remote snapshot.')
@@ -230,7 +234,7 @@ describe('remote-sync:prune', function () {
             ['name' => 'remote-sync-new', 'path' => '/s/a.sql.gz', 'mtime' => time() - 10],
             ['name' => 'remote-sync-old', 'path' => '/s/b.sql.gz', 'mtime' => time() - 20],
         ]);
-        $snapshots->shouldReceive('deleteRemote')->once()->andReturn(Process::result(exitCode: 1, errorOutput: 'nope'));
+        $snapshots->shouldReceive('pruneRemoteFile')->once()->andReturn(Process::result(exitCode: 1, errorOutput: 'nope'));
 
         $this->artisan('remote-sync:prune', ['--remote' => true, '--keep' => 1, '--force' => true])
             ->expectsOutputToContain('Failed to delete remote snapshot: remote-sync-old')

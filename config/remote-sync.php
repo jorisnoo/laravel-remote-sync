@@ -20,7 +20,7 @@ return [
         'production' => [
             'host' => env('REMOTE_SYNC_PRODUCTION_HOST'),
             'path' => env('REMOTE_SYNC_PRODUCTION_PATH'),
-            'push' => (bool) env('REMOTE_SYNC_PRODUCTION_PUSH', false),
+            'push' => env('REMOTE_SYNC_PRODUCTION_PUSH', false),
             // 'php_binary' => '/usr/bin/php8.4',
         ],
     ],
@@ -129,6 +129,9 @@ return [
     */
 
     'allow_production' => env('REMOTE_SYNC_ALLOW_PRODUCTION', false),
+
+    // Also requires a production or prod remote with push enabled.
+    'allow_production_push' => false,
 
     /*
     |--------------------------------------------------------------------------

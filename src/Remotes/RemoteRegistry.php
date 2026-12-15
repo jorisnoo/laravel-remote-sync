@@ -46,7 +46,7 @@ class RemoteRegistry
             name: $name,
             host: $this->validated($name, 'host', $config['host'] ?? null),
             path: rtrim($this->validated($name, 'path', $config['path'] ?? null), '/'),
-            push: (bool) ($config['push'] ?? false),
+            push: filter_var($config['push'] ?? false, FILTER_VALIDATE_BOOLEAN),
             phpBinary: is_string($phpBinary) && trim($phpBinary) !== '' ? trim($phpBinary) : null,
         );
     }

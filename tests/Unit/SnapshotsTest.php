@@ -111,8 +111,22 @@ describe('Snapshots', function () {
             Process::assertRan(fn ($process) => str_ends_with(last($process->command), "remote-sync:dump 'remote-sync-snap'"));
         });
 
+        it('distinguishes PostgreSQL transfers from remote recovery backups', function () {
+            Process::fake();
+            config()->set('database.default', 'pgsql');
+            config()->set('database.connections.pgsql.search_path', 'app,archive');
+            $snapshots = snapshotsFixture('pgsql');
+            $snapshots->createRemote('transfer');
+            $snapshots->loadRemote('transfer');
+            $snapshots->createRemote('recovery', backup: true);
+
+            foreach (["dump 'transfer' --schema='app'", "load 'transfer' --force --schema='app'", "dump 'recovery' --all-schemas"] as $expected) {
+                Process::assertRan(fn ($process) => str_ends_with(last($process->command), $expected));
+            }
+        });
+
         it('omits preserved tables from the local push snapshot', function () {
-            $this->mock(SnapshotDump::class)->shouldReceive('create')->once()->with('remote-sync-snap', ['cache']);
+            $this->mock(SnapshotDump::class)->shouldReceive('create')->once()->with('remote-sync-snap', ['cache'], [], false);
 
             snapshotsFixture()->createLocal('remote-sync-snap', ['cache']);
         });
@@ -135,7 +149,7 @@ describe('Snapshots', function () {
 
             Process::assertRan(fn ($process) => str_contains(
                 last($process->command),
-                "snapshot:delete 'remote-sync-snap' --no-interaction"
+                "rm -f '/home/forge/acme/current/storage/snapshots/remote-sync-snap.sql.gz'"
             ));
         });
 
@@ -145,7 +159,7 @@ describe('Snapshots', function () {
             snapshotsFixture()->download('remote-sync-snap');
 
             Process::assertRan(fn ($process) => $process->command === [
-                'rsync', '-e', Connection::shell(), '-az', '--partial',
+                'rsync', '-e', Connection::shell(), '-az',
                 'forge@prod.acme.test:/home/forge/acme/current/storage/snapshots/remote-sync-snap.sql.gz',
                 Snapshots::localDir().'/',
             ]);
@@ -157,7 +171,7 @@ describe('Snapshots', function () {
             snapshotsFixture()->upload('remote-sync-snap');
 
             Process::assertRan(fn ($process) => $process->command === [
-                'rsync', '-e', Connection::shell(), '-az', '--partial',
+                'rsync', '-e', Connection::shell(), '-az',
                 Snapshots::localPath('remote-sync-snap'),
                 'forge@prod.acme.test:/home/forge/acme/current/storage/snapshots/',
             ]);

@@ -159,3 +159,9 @@ describe('RemoteRegistry', function () {
         });
     });
 });
+
+test('false or misspelled permission values never enable pushing', function (string $value) {
+    $remotes = ['staging' => ['host' => 'fixture.test', 'path' => '/srv/site', 'push' => $value]];
+    config()->set('remote-sync.remotes', $remotes);
+    expect($this->registry->get('staging')->push)->toBeFalse();
+})->with(['false', 'disabled', 'typo']);

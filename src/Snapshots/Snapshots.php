@@ -3,6 +3,7 @@
 namespace Noo\LaravelRemoteSync\Snapshots;
 
 use Illuminate\Contracts\Process\ProcessResult;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Process;
 use Noo\LaravelRemoteSync\Remotes\Connection;
 use Noo\LaravelRemoteSync\Remotes\RemoteInfo;
@@ -27,12 +28,12 @@ class Snapshots
 
     public static function pullBackupName(): string
     {
-        return 'pre-pull-'.date('Y-m-d-H-i-s');
+        return 'pre-pull-'.date('Y-m-d-H-i-s').'-'.bin2hex(random_bytes(4));
     }
 
     public static function pushBackupName(): string
     {
-        return 'pre-push-'.date('Y-m-d-H-i-s');
+        return 'pre-push-'.date('Y-m-d-H-i-s').'-'.bin2hex(random_bytes(4));
     }
 
     public static function isOwnSnapshot(string $name): bool
@@ -79,18 +80,25 @@ class Snapshots
      */
     public static function listLocal(): array
     {
-        $files = glob(static::localDir().'/*.sql.gz') ?: [];
+        $dir = static::localDir();
+        $files = glob($dir.'/*.sql.gz');
+        if ($files === false || (file_exists($dir) && (! is_dir($dir) || ! is_readable($dir) || ! is_executable($dir)))) {
+            throw new RuntimeException('Cannot list local snapshots.');
+        }
         $snapshots = [];
 
         foreach ($files as $file) {
+            if (! is_file($file) || is_link($file) || ($mtime = filemtime($file)) === false) {
+                throw new RuntimeException('Invalid local snapshot inventory.');
+            }
             $snapshots[] = [
                 'name' => basename($file, '.sql.gz'),
                 'path' => $file,
-                'mtime' => (int) filemtime($file),
+                'mtime' => $mtime,
             ];
         }
 
-        usort($snapshots, fn (array $a, array $b) => $b['mtime'] <=> $a['mtime']);
+        usort($snapshots, fn (array $a, array $b) => [$b['mtime'], $b['path']] <=> [$a['mtime'], $a['path']]);
 
         return $snapshots;
     }
@@ -111,9 +119,9 @@ class Snapshots
      *
      * @param  list<string>  $excludeTables
      */
-    public function createLocal(string $name, array $excludeTables = []): void
+    public function createLocal(string $name, array $excludeTables = [], bool $backup = false): void
     {
-        app(SnapshotDump::class)->create($name, $excludeTables);
+        app(SnapshotDump::class)->create($name, $excludeTables, backup: $backup);
     }
 
     public static function verifyGzip(string $name): bool
@@ -133,29 +141,52 @@ class Snapshots
     /**
      * @param  list<string>  $empty  Tables whose structure is needed but whose data must not be copied.
      */
-    public function createRemote(string $name, array $empty = []): ProcessResult
+    public function createRemote(string $name, array $empty = [], bool $backup = false): ProcessResult
     {
-        $arguments = implode(' ', ['remote-sync:dump', escapeshellarg($name),
+        $arguments = implode(' ', ['remote-sync:dump', escapeshellarg($name).$this->schemaOption($backup),
             ...array_map(static fn (string $table): string => '--empty='.escapeshellarg($table), $empty)]);
 
         return $this->connection->artisan($this->info, $arguments, $this->connection->transferTimeout());
+    }
+
+    private function schemaOption(bool $backup = false): string
+    {
+        if ($backup) {
+            return ' --all-schemas';
+        }
+        if ($this->info->driver !== 'pgsql') {
+            return '';
+        }
+
+        return ' --schema='.escapeshellarg(DB::connection()->getSchemaBuilder()->getCurrentSchemaName());
+    }
+
+    public static function checkSchema(?string $expected): void
+    {
+        if ($expected !== null && $expected !== DB::connection()->getSchemaBuilder()->getCurrentSchemaName()) {
+            throw new RuntimeException('The local and remote database schemas do not match.');
+        }
     }
 
     public function loadRemote(string $name): ProcessResult
     {
         return $this->connection->artisan(
             $this->info,
-            'remote-sync:load '.escapeshellarg($name).' --force',
+            'remote-sync:load '.escapeshellarg($name).' --force'.$this->schemaOption(),
             $this->connection->transferTimeout()
         );
     }
 
     public function deleteRemote(string $name): ProcessResult
     {
-        return $this->connection->artisan(
-            $this->info,
-            'snapshot:delete '.escapeshellarg($name).' --no-interaction'
-        );
+        return $this->pruneRemoteFile($this->remotePath($name));
+    }
+
+    public function pruneRemoteFile(string $path): ProcessResult
+    {
+        $file = $this->info->snapshotDir.'/'.basename($path);
+
+        return $this->connection->run('rm -f '.escapeshellarg($file));
     }
 
     public function download(string $name): ProcessResult
@@ -170,7 +201,6 @@ class Snapshots
             'rsync',
             '-e', Connection::shell(),
             '-az',
-            '--partial',
             "{$this->connection->remote->host}:{$this->remotePath($name)}",
             "{$dir}/",
         ]);
@@ -187,7 +217,6 @@ class Snapshots
             'rsync',
             '-e', Connection::shell(),
             '-az',
-            '--partial',
             static::localPath($name),
             "{$this->connection->remote->host}:{$this->info->snapshotDir}/",
         ]);
@@ -201,9 +230,10 @@ class Snapshots
     public function listRemote(): array
     {
         $dir = escapeshellarg($this->info->snapshotDir);
-        $command = "if [ ! -d {$dir} ]; then exit 0; fi; "
-            ."find {$dir} -maxdepth 1 -type f -name '*.sql.gz' -exec stat -c '%Y %n' {} + 2>/dev/null"
-            ." || find {$dir} -maxdepth 1 -type f -name '*.sql.gz' -exec stat -f '%m %N' {} +";
+        $command = "if [ ! -e {$dir} ]; then test -x ".escapeshellarg(dirname($this->info->snapshotDir)).'; exit $?; fi; '
+            ."test -d {$dir} && test -r {$dir} && test -x {$dir} || exit 1; "
+            ."if stat -c '%Y' {$dir} >/dev/null 2>&1; then find {$dir} -maxdepth 1 -type f -name '*.sql.gz' -exec stat -c '%Y %n' {} +; "
+            ."else find {$dir} -maxdepth 1 -type f -name '*.sql.gz' -exec stat -f '%m %N' {} +; fi";
 
         $result = $this->connection->run($command);
 
@@ -216,8 +246,8 @@ class Snapshots
         foreach (array_filter(explode("\n", trim($result->output()))) as $line) {
             $parts = preg_split('/\s+/', trim($line), 2);
 
-            if (count($parts) !== 2) {
-                continue;
+            if (! $parts || count($parts) !== 2 || ! ctype_digit($parts[0])) {
+                throw new RuntimeException('Invalid remote snapshot inventory.');
             }
 
             [$mtime, $path] = $parts;
@@ -227,7 +257,7 @@ class Snapshots
                 'mtime' => (int) $mtime,
             ];
         }
-        usort($snapshots, static fn (array $a, array $b): int => $b['mtime'] <=> $a['mtime']);
+        usort($snapshots, static fn (array $a, array $b): int => [$b['mtime'], $b['path']] <=> [$a['mtime'], $a['path']]);
 
         return $snapshots;
     }

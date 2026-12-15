@@ -49,7 +49,7 @@ describe('remote-sync:pull', function () {
                 'BatchMode=yes' => Process::result(exitCode: 255, errorOutput: 'Host key verification failed.'),
             ]);
 
-            $this->artisan('remote-sync:pull', ['--database' => true, '--force' => true, '--no-interaction' => $nonInteractive])
+            $this->artisan('remote-sync:pull', ['--database' => true, '--force' => true, '--no-interaction' => $nonInteractive, 'remote' => 'staging'])
                 ->expectsOutputToContain('Verify its fingerprint')
                 ->assertFailed();
 
@@ -117,6 +117,7 @@ describe('remote-sync:pull', function () {
         })->with([
             [['driver' => null], 'Could not detect'],
             [['protocol' => null], 'compatible version'],
+            [['driver' => 'pgsql', 'protocol' => 1], 'compatible version'],
             [['snapshots_version' => '2.6.0'], '>= 2.7.0'],
             [['snapshot_dir' => null], 'safe absolute directory'],
         ]);
@@ -166,13 +167,13 @@ describe('remote-sync:pull', function () {
                 ->assertSuccessful();
         });
 
-        it('points at --delete when deletable files exist but deletion is off', function () {
+        it('previews requested deletions before applying', function () {
             fakeSyncProcesses();
             mockSnapshots();
             mockImporter();
 
-            $this->artisan('remote-sync:pull', ['--files' => true, '--dry-run' => true, '--force' => true])
-                ->expectsOutputToContain('pass --delete to remove 1 local-only files')
+            $this->artisan('remote-sync:pull', ['--files' => true, '--dry-run' => true, '--delete' => true])
+                ->expectsOutputToContain('Delete locally: 1 files')
                 ->assertSuccessful();
         });
     });
@@ -315,6 +316,7 @@ describe('remote-sync:pull', function () {
             fakeSyncProcesses();
             mockSnapshots();
             $importer = mockImporter();
+            config()->set('remote-sync.filter_users', ['nobody@example.test']);
             $importer->shouldReceive('filterUsers')->once()->andReturn(['kept' => 0, 'deleted' => 0, 'skipped' => true]);
 
             $this->artisan('remote-sync:pull', ['--database' => true, '--force' => true])

@@ -9,6 +9,7 @@ use Noo\LaravelRemoteSync\Commands\LoadCommand;
 use Noo\LaravelRemoteSync\Commands\PruneCommand;
 use Noo\LaravelRemoteSync\Commands\PullCommand;
 use Noo\LaravelRemoteSync\Commands\PushCommand;
+use Noo\LaravelRemoteSync\Commands\StatusCommand;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
 
@@ -23,6 +24,7 @@ class LaravelRemoteSyncServiceProvider extends PackageServiceProvider
             ->hasCommands([
                 PullCommand::class,
                 PushCommand::class,
+                StatusCommand::class,
                 PruneCommand::class,
                 DoctorCommand::class,
                 InfoCommand::class,

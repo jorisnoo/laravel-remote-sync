@@ -46,9 +46,10 @@ class Rsync
         string $remotePath,
         string $localPath,
         array $excludes = [],
-        bool $delete = false
+        bool $delete = false,
+        bool $itemize = false,
     ): ProcessResult {
-        $options = ['-avz', '--partial'];
+        $options = $itemize ? ['-az', '--partial', '--itemize-changes'] : ['-avz', '--partial'];
 
         if ($this->interactive && $this->supportsProgress2()) {
             $options[] = '--info=progress2';
@@ -132,6 +133,53 @@ class Rsync
             : [$localPath, $remoteSpec];
 
         return array_merge(['rsync', '-e', Connection::shell()], $options, $excludeOptions, ['--', $source, $destination]);
+    }
+
+    /**
+     * Check all pull sources in one read-only SSH call. Walk the components
+     * from a searchable directory so that an inaccessible parent (or a file
+     * where a directory was expected) is an error, not a missing source.
+     *
+     * @param  list<string>  $paths  Validated storage-relative paths.
+     * @return list<string>
+     */
+    public function missingRemoteSources(string $workingPath, array $paths): array
+    {
+        if ($paths === []) {
+            return [];
+        }
+
+        $script = 'CDPATH= cd '.escapeshellarg($workingPath)." || exit 1\n"
+            .'set -- '.implode(' ', array_map('escapeshellarg', $paths))."\n"
+            .<<<'SH'
+            set -f
+            for path do
+                (
+                    IFS=/
+                    for part in storage $path; do
+                        if [ ! -e "./$part" ] && [ ! -L "./$part" ]; then
+                            printf 'MISSING=%s\n' "$path"
+                            break
+                        fi
+                        cd "./$part" || exit 1
+                    done
+                ) || exit 1
+            done
+            SH;
+
+        $result = $this->connection->run($script);
+        if (! $result->successful()) {
+            throw new RuntimeException(trim($result->errorOutput()) ?: 'Could not inspect remote storage directories.');
+        }
+
+        $missing = [];
+        foreach (explode("\n", $result->output()) as $line) {
+            if (str_starts_with($line, 'MISSING=')) {
+                $missing[] = substr($line, 8);
+            }
+        }
+
+        return $missing;
     }
 
     public function parse(string $output): FileChanges

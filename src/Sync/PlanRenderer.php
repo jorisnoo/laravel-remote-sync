@@ -53,12 +53,13 @@ class PlanRenderer
         $this->detail($syncLabel, count($plan->tablesToSync).' tables');
         $this->list($plan->tablesToSync);
 
-        if ($plan->tablesToTruncate !== []) {
+        $other = $plan->direction === Direction::Pull ? $plan->tablesToTruncate : $plan->tablesToPreserve;
+        if ($other !== []) {
             $truncateLabel = $plan->direction === Direction::Pull
                 ? 'Import structure only'
                 : 'Preserved on remote';
-            $this->detail($truncateLabel, count($plan->tablesToTruncate).' tables');
-            $this->list($plan->tablesToTruncate);
+            $this->detail($truncateLabel, count($other).' tables');
+            $this->list($other);
         }
 
         if ($plan->filterUsers !== null) {

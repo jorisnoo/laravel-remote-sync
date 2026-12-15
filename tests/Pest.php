@@ -13,6 +13,8 @@ uses(TestCase::class)->in(__DIR__);
 function syncProbeOutput(array $overrides = []): string
 {
     $json = json_encode(array_merge([
+        'environment' => 'staging', 'database_id' => 'fixture', 'schema' => null,
+        'sequences' => [], 'views' => [], 'migrations' => [], 'migration_files' => [], 'migration_table' => 'migrations',
         'protocol' => 1,
         'snapshots_version' => '2.7.0',
         'driver' => 'sqlite',
@@ -54,7 +56,7 @@ function fakeSyncProcesses(array $probeOverrides = [], array $custom = []): void
         }
 
         if (str_contains($command, '--dry-run')) {
-            return Process::result(output: ">f+++++++++ uploads/new.jpg\n*deleting   uploads/stale.jpg");
+            return Process::result(output: '>f+++++++++ uploads/new.jpg'.(str_contains($command, '--delete') ? "\n*deleting   uploads/stale.jpg" : ''));
         }
 
         return Process::result();
@@ -68,6 +70,7 @@ function mockSnapshots(): MockInterface
     $mock->shouldReceive('createRemote')->andReturn(Process::result())->byDefault();
     $mock->shouldReceive('download')->andReturn(Process::result())->byDefault();
     $mock->shouldReceive('upload')->andReturn(Process::result())->byDefault();
+    $mock->shouldReceive('remotePath')->andReturn('/test/backup.sql.gz')->byDefault();
     $mock->shouldReceive('loadRemote')->andReturn(Process::result())->byDefault();
     $mock->shouldReceive('deleteRemote')->andReturn(Process::result())->byDefault();
 
