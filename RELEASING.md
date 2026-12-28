@@ -14,7 +14,7 @@ Configured release checks:
 REMOTE_SYNC_TEST_PGSQL=1 REMOTE_SYNC_TEST_MYSQL=1 composer test
 ```
 
-Run `composer update` and `composer audit` first. `composer.lock` is not committed, so an old local install can differ from the packages CI tests. The helper runs these checks when publishing; dry-run prints them without executing them. Run any additional checks needed for the changed behavior before committing.
+Run `composer update` and `composer audit` first. `composer.lock` is not committed, so an old local install can differ from the packages CI tests. The helper runs only the configured checks above when publishing; dry-run prints them without executing them. Run any additional checks needed for the changed behavior before committing.
 
 The database integration fixtures start private socket-only servers under temporary directories as the current, non-root user. Put `initdb`, `postgres`, `pg_dump`, `psql`, `mysqld`, `mysqldump` and `mysql` on `PATH`, and enable PHP's `pdo_pgsql` and `pdo_mysql` extensions. No running service or application credentials are required.
 
