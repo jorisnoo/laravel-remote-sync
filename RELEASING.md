@@ -14,18 +14,27 @@ Configured release checks:
 REMOTE_SYNC_TEST_PGSQL=1 REMOTE_SYNC_TEST_MYSQL=1 composer test
 ```
 
-Install the project’s normal dependencies first. The helper runs these checks when publishing; dry-run prints them without executing them. Run any additional checks needed for the changed behavior before committing.
+Run `composer update` and `composer audit` first. `composer.lock` is not committed, so an old local install can differ from the packages CI tests. The helper runs these checks when publishing; dry-run prints them without executing them. Run any additional checks needed for the changed behavior before committing.
 
 The database integration fixtures start private socket-only servers under temporary directories as the current, non-root user. Put `initdb`, `postgres`, `pg_dump`, `psql`, `mysqld`, `mysqldump` and `mysql` on `PATH`, and enable PHP's `pdo_pgsql` and `pdo_mysql` extensions. No running service or application credentials are required.
 
 ## Release
 
-From the repository root, replace `X.Y.Z` with the chosen version:
+`main` only accepts commits that have passed `Package checks`, so run them on the release commit before publishing. From the repository root, on local `main` with the release commit at `HEAD`, replace `X.Y.Z` with the chosen version:
 
 ```sh
 python3 scripts/release.py X.Y.Z --dry-run
+git push origin HEAD:refs/heads/release-X.Y.Z
+gh pr create --base main --head release-X.Y.Z --title "release: X.Y.Z" --body "Runs the required checks on the release commit. Do not merge on GitHub."
+```
+
+Once `Package checks` passes on that commit, publish it:
+
+```sh
 python3 scripts/release.py X.Y.Z
 ```
+
+This pushes the same commit to `main` with its tag, and GitHub marks the pull request as merged. Do not merge it on GitHub: a merge, squash or rebase puts a different commit on `main` than the one you prepared. If `HEAD` changes, push it to `release-X.Y.Z` and wait for the checks again.
 
 The helper requires the configured release branch, a clean working tree, a unique nonempty changelog entry, matching version files, a newer version than reachable local release tags, and an unpublished remote tag. Fetch origin and its tags before preparing a release so the local history is current. Dry-run reads remote refs but does not modify files, run checks, tag, or push.
 
@@ -33,7 +42,7 @@ Publishing runs the configured checks, creates a signed annotated tag, and atomi
 
 The tag workflow validates the same changelog entry and publishes it with the exact version as the release title. It uses `--verify-tag` and links to the changelog at the released commit. Only this workflow creates the GitHub release. Package prereleases such as `1.2.3-beta.1` are marked prerelease and do not become Latest.
 
-Verify the workflow and published release/assets before reporting success. If a push fails after local tagging, the helper can reuse that tag only while it still points to the same HEAD and is unpublished remotely. For runner or secret failures, fix the configuration and rerun the workflow. For a problem in the tagged source, prepare a corrected new version. Never move, delete, or recreate a published tag. The workflows reuse an existing GitHub release on reruns so downstream publishing steps can recover.
+Verify the workflow and published release/assets before reporting success. If a push fails after local tagging, the helper can reuse that tag only while it still points to the same HEAD and is unpublished remotely. Reuse also verifies the tag signature, so the signing key must be listed in Git’s `gpg.ssh.allowedSignersFile`. For runner or secret failures, fix the configuration and rerun the workflow. For a problem in the tagged source, prepare a corrected new version. Never move, delete, or recreate a published tag. The workflows reuse an existing GitHub release on reruns so downstream publishing steps can recover.
 
 ## Project details
 
