@@ -37,7 +37,7 @@ Stdout contains one JSON object with `version: 1`, `run_id`, `action` and `statu
 
 Read `error.code`, `error.step` and `next` before retrying. For example, `partial` with `database: imported` and `maintenance_failed` means the database changed. Finish maintenance before syncing files separately. Check `backup` and `cleanup_failed` for recovery and leftover artifacts. Never repeat an import to retry cleanup.
 
-Apply saves a local receipt at `storage/.remote-sync/<run_id>.json`. Status reads the last recorded state and returns nonzero for an incomplete run. Sync locks local storage, plus remote storage for pushes and database pulls. Prune locks the sides it touches. Keep storage shared across deployments. If output is lost, check `storage/.remote-sync/active/owner` and the receipt. After `unknown` or an abandoned `running` step, verify the processes, destination and backup on both ends before clearing any matching stale lock. No automatic retries or lock expiration.
+Apply saves a local receipt at `storage/.remote-sync/<run_id>.json`. Status reads the last recorded state and returns nonzero for an incomplete run. Sync locks local storage, plus remote storage for pushes and database pulls. Prune locks the sides it touches. Keep storage shared across deployments. If output is lost, check `storage/.remote-sync/active/owner` and the receipt. Declining the confirmation, pressing Ctrl+C or closing the terminal there records `cancelled`, changes nothing and releases the locks. After `unknown` or an abandoned `running` step, verify the processes, destination and backup on both ends before clearing any matching stale lock. No automatic retries or lock expiration.
 
 ## Requirements
 
@@ -174,6 +174,8 @@ php artisan remote-sync:push staging --database
 - The remote must have `'push' => true` in its config.
 - Non-interactive runs must state the scope explicitly (`--database` and/or `--files`).
 - The interactive confirmation requires typing `yes`.
+
+A push leaves excluded tables alone, so it cannot carry their schema changes. If the remote has not yet run migrations that ran locally, including on a new empty database, the push and its preview stop with `migration_mismatch`. Run `php artisan migrate --force` on the remote first, then push again. This check is skipped if no excluded table exists on either end.
 
 A database push checks migration history against the deployed code, backs up the remote first (`pre-push-*`), uploads a local snapshot, loads it on the remote without dropping tables (excluded tables are preserved), and runs remote migrations. If the load fails, the restore command for the remote backup is printed. Flags mirror pull: `--no-backup`, `--delete`, `--path=`, `--dry-run`, `--force`.
 

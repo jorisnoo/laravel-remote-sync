@@ -4,6 +4,8 @@ use Illuminate\Support\Facades\Process;
 use Mockery\MockInterface;
 use Noo\LaravelRemoteSync\Snapshots\Importer;
 use Noo\LaravelRemoteSync\Snapshots\Snapshots;
+use Noo\LaravelRemoteSync\Tests\Support\AppPair;
+use Noo\LaravelRemoteSync\Tests\Support\PrivateDatabase;
 use Noo\LaravelRemoteSync\Tests\TestCase;
 
 uses(TestCase::class)->in(__DIR__);
@@ -90,4 +92,13 @@ function mockImporter(): MockInterface
     app()->bind(Importer::class, fn () => $mock);
 
     return $mock;
+}
+
+/** Run a test with two Artisan applications on a private database server. */
+function withDatabaseApps(string $driver, Closure $test): void
+{
+    if (getenv('REMOTE_SYNC_TEST_'.strtoupper($driver)) !== '1') {
+        test()->markTestSkipped('Enable the private '.$driver.' integration tests.');
+    }
+    PrivateDatabase::withServer($driver, fn () => $test(AppPair::withDatabases()));
 }

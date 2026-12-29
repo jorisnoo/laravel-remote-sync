@@ -73,7 +73,7 @@ final class SyncRunner
                 throw new SyncFailure('driver_mismatch', 'Database driver mismatch. Check both endpoints.');
             }
             $this->local = Inventory::capture($this->importer);
-            Inventory::assertCompatible($this->local, $info->details, $this->push);
+            Inventory::assertCompatible($this->local, $info->details, $this->push, Importer::excludedTables());
         }
         $paths = $request->paths;
         if ($paths) {
@@ -166,6 +166,13 @@ final class SyncRunner
                 }
                 $this->run->result['files'] = 'in_progress';
                 $this->run->start('files:'.$path, "Syncing storage/{$path}", true);
+                if ($this->push) {
+                    // rsync creates only the last level of a missing destination.
+                    $directory = escapeshellarg($this->info->storagePath().'/'.$path);
+                    $created = $this->connection->run("test -d {$directory} || { mkdir -p {$directory} && echo CREATED=1; }");
+                    $this->check($created, 'transfer_failed', 'Cannot create the destination directory. Check the remote storage permissions.');
+                    $filesChanged = $filesChanged || str_contains($created->output(), 'CREATED=1');
+                }
                 $result = $this->rsync->transfer($plan->direction, $this->info->storagePath()."/{$path}/",
                     rtrim($local, '/').'/', $plan->fileExcludes[$path] ?? [], $plan->delete, itemize: $this->run->json);
                 $this->check($result, 'transfer_failed', 'Inspect the destination files and retry only the file scope.');
@@ -271,10 +278,18 @@ final class SyncRunner
         }
         foreach (['migrate' => ['--force' => true], 'optimize:clear' => []] as $command => $options) {
             $this->run->start($command, "Running {$command}");
-            if (($this->artisan)($command, $options + ['--no-interaction' => true]) !== 0) {
+            $detail = '';
+            try {
+                $failed = ($this->artisan)($command, $options + ['--no-interaction' => true]) !== 0;
+            } catch (Throwable $e) {
+                // Laravel rethrows a failing migration. The command has ended, so the outcome is known.
+                $failed = true;
+                $detail = $e->getMessage();
+            }
+            if ($failed) {
                 throw new SyncFailure('maintenance_failed', $command === 'migrate'
                     ? 'Migrations failed. Check the imported database before syncing files.'
-                    : 'Clearing local caches failed.');
+                    : 'Clearing local caches failed.', 1, $detail);
             }
         }
     }

@@ -83,7 +83,7 @@ class PruneCommand extends Command
             }
         }
         $pruner = new Pruner((int) $raw, $all, $local || ! $remote, $connection, $info, $snapshots);
-        $pruner->execute($run, $preview, $expect, function (array $names) use ($preview, $force) {
+        $pruner->execute($run, $preview, $expect, function (array $names) use ($run, $preview, $force) {
             $count = count($names['local']) + count($names['remote']);
             foreach ($names as $side => $files) {
                 foreach ($files as $file) {
@@ -104,7 +104,7 @@ class PruneCommand extends Command
                 throw new SyncFailure('confirmation_required', 'Confirmation required: re-run with --force.');
             }
 
-            return $force || confirm(label: "Delete {$count} snapshots?", default: false);
+            return $force || $run->ask(fn () => confirm(label: "Delete {$count} snapshots?", default: false));
         });
         if (! $run->json) {
             foreach ($run->result['deleted'] as $side => $count) {
