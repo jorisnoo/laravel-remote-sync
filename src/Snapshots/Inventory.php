@@ -155,7 +155,8 @@ final class Inventory
         ];
     }
 
-    public static function assertCompatible(array $local, array $remote, bool $push): void
+    /** @param list<string> $excluded Tables that a push leaves alone on the remote. */
+    public static function assertCompatible(array $local, array $remote, bool $push, array $excluded = []): void
     {
         foreach (['tables', 'sequences', 'views', 'migrations', 'migration_files'] as $key) {
             if (empty($remote['database_id']) || ! is_array($remote[$key] ?? null)) {
@@ -177,6 +178,12 @@ final class Inventory
             || array_diff($remote['migrations'], $local['migrations'])
             || array_diff($local['migrations'], $remote['migrations'], $remote['migration_files']))) {
             throw new SyncFailure('migration_mismatch', 'Align the migration history and deployed code before pushing.');
+        }
+        // The pushed migrations table marks these as run, so the remote would never apply them to the tables left out.
+        if ($push && array_diff($local['migrations'], $remote['migrations'])
+            && array_intersect($excluded, [...$local['tables'], ...$local['views'], ...$remote['tables'], ...$remote['views']])) {
+            throw new SyncFailure('migration_mismatch', 'Run `php artisan migrate --force` on the remote, then push again. '
+                .'It has pending migrations, and a push leaves out excluded tables, so their changes would be lost.');
         }
     }
 }

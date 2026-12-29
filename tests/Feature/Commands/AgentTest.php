@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
@@ -67,6 +68,50 @@ it('reports partial maintenance failure and records a readable receipt without r
         ->and($result['files'])->toBe('not_started')
         ->and($result['backup']['verified'])->toBeTrue()
         ->and(($this->agent)('status', ['id' => $result['run_id']], 1))->toBe($result);
+});
+
+it('releases the locks when local maintenance throws after an import', function (string $command) {
+    fakeSyncProcesses();
+    mockImporter();
+    mockSnapshots();
+    Artisan::command($command.' {--force}', fn () => throw new RuntimeException('do-not-echo'));
+    $result = ($this->agent)('pull', ['remote' => 'staging', '--database' => true, '--files' => true, '--force' => true], 1);
+    expect($result['status'])->toBe('partial')
+        ->and($result['error'])->toBe(['code' => 'maintenance_failed', 'step' => $command])
+        ->and($result['database'])->toBe('imported')
+        ->and($result['files'])->toBe('not_started')
+        ->and($result)->not->toHaveKey('inspect_locks')
+        ->and(is_dir($this->root.'/.remote-sync/active'))->toBeFalse();
+    Process::assertRan(fn ($process) => str_contains(implode(' ', (array) $process->command), 'rmdir'));
+})->with(['migrate', 'optimize:clear']);
+
+it('keeps the locks when a migration is interrupted, even inside a database call', function () {
+    fakeSyncProcesses();
+    mockImporter();
+    mockSnapshots();
+    Artisan::command('migrate {--force}', function () {
+        try {
+            posix_kill(getmypid(), SIGTERM);
+        } catch (Throwable $e) {
+            throw new QueryException('testing', 'select 1', [], $e);
+        }
+    });
+    $result = ($this->agent)('pull', ['remote' => 'staging', '--database' => true, '--force' => true], 128 + SIGTERM);
+    expect($result['status'])->toBe('unknown')
+        ->and($result['error'])->toBe(['code' => 'outcome_unknown', 'step' => 'migrate'])
+        ->and($result['inspect_locks'])->toBe(['local', 'remote'])
+        ->and(file_get_contents($this->root.'/.remote-sync/active/owner'))->toBe($result['run_id']);
+})->skip(! function_exists('pcntl_signal') || ! function_exists('posix_kill'), 'Requires process signals.');
+
+it('stops a push before the transfer if the remote directory cannot be created', function () {
+    fakeSyncProcesses(custom: ['CREATED=1' => Process::result(exitCode: 1, errorOutput: 'do-not-echo')]);
+    $args = ['remote' => 'staging', '--files' => true];
+    $plan = ($this->agent)('push', $args + ['--dry-run' => true]);
+    $result = ($this->agent)('push', $args + ['--force' => true, '--expect' => $plan['plan_id']], 1);
+    expect($result['error'])->toBe(['code' => 'transfer_failed', 'step' => 'files:app'])
+        ->and($result['next'])->toContain('Cannot create the destination directory')
+        ->and(is_dir($this->root.'/.remote-sync/active'))->toBeFalse();
+    Process::assertDidntRun(fn ($process) => in_array('--partial', (array) $process->command, true));
 });
 
 it('blocks a mismatched preview before backup', function () {

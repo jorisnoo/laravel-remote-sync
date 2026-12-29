@@ -117,7 +117,7 @@ abstract class SyncCommand extends Command
             return null;
         }
         $label = $force ? '' : __('remote-sync::prompts.confirm.'.$run->action, ['scope' => $plan->scopeSummary(), 'name' => $remote->name]);
-        if (! $force && ! ($push ? $this->confirmWithTypedYes($label) : $this->confirmPlan($label))) {
+        if (! $force && ! $run->ask(fn () => $push ? $this->confirmWithTypedYes($label) : $this->confirmPlan($label))) {
             $run->success('cancelled');
 
             return null;
