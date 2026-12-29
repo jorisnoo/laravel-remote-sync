@@ -32,3 +32,8 @@ test-coverage:
 
 # Run all checks
 check: lint-check analyse test
+
+# Run the checks GitHub runs, with the installed dependencies
+verify:
+    composer audit
+    REMOTE_SYNC_TEST_PGSQL=1 REMOTE_SYNC_TEST_MYSQL=1 vendor/bin/pest --ci
