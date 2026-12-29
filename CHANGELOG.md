@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0] - 2026-12-29
+
+### Breaking
+
+- Upgrade both endpoints together before syncing a PostgreSQL database. Each side now reports its table partitions, and a sync with an older endpoint stops with `incompatible_remote`.
+- Database sync refuses PostgreSQL partition trees that span schemas, even with `--full`. A standard pull or push also stops if replacing a parent table would drop a partition outside the transfer.
+- A push stops with `migration_mismatch` if the remote has pending migrations and excluded tables exist on either end. Run `php artisan migrate --force` on the remote first. See the [upgrade guide](https://github.com/jorisnoo/laravel-remote-sync/blob/0.10.0/UPGRADING.md).
+
+### Fixed
+
+- Excluded tables keep their rows on a push, and their rows stay out of a standard pull, when Laravel uses a table prefix or PostgreSQL stores the rows in partitions.
+- A push creates missing parent directories on the remote before it transfers files.
+- A failing migration after an import is reported as failed maintenance instead of an unknown outcome, and no longer leaves both locks in place.
+- Pressing Ctrl+C or closing the terminal at the confirmation cancels the run and releases its locks.
+
 ## [0.9.0] - 2026-12-15
 
 ### Breaking

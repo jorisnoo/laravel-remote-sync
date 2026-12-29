@@ -1,5 +1,12 @@
 # Upgrading
 
+## 0.9 to 0.10
+
+1. Pause scheduled syncs and upgrade both endpoints to `jorisnoo/laravel-remote-sync:^0.10`. PostgreSQL syncs with an endpoint on 0.9 stop with `incompatible_remote`.
+2. Before a push, run `php artisan migrate --force` on the remote if it has pending migrations. A push leaves excluded tables alone, so it now stops instead of skipping their schema changes.
+3. Check PostgreSQL partitions. An exclusion now covers every partition below the named table. Partition trees that span schemas cannot be synced.
+4. If your database connection uses a table prefix, preview the next sync. An exclusion such as `sessions` now also covers the prefixed table, for example `app_sessions`.
+
 ## 0.8 to 0.9
 
 1. Pause scheduled syncs and upgrade both endpoints to `jorisnoo/laravel-remote-sync:^0.9`. Install the package as a regular dependency on the remote. Keep your existing snapshots disk.
