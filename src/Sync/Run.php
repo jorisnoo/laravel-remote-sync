@@ -3,6 +3,7 @@
 namespace Noo\LaravelRemoteSync\Sync;
 
 use Closure;
+use Laravel\Prompts\Prompt;
 use Noo\LaravelRemoteSync\Remotes\Connection;
 use RuntimeException;
 use Throwable;
@@ -26,6 +27,10 @@ final class Run
 
     private ?string $step = null;
 
+    private ?SyncFailure $interruption = null;
+
+    private int $cancelStatus = 0;
+
     public function __construct(
         public readonly string $action,
         public readonly bool $json,
@@ -48,13 +53,14 @@ final class Run
             $async = pcntl_async_signals(true);
             foreach ([SIGINT, SIGTERM, SIGHUP] as $signal) {
                 $handlers[$signal] = pcntl_signal_get_handler($signal);
-                pcntl_signal($signal, static function (int $received): void {
-                    throw new SyncFailure('outcome_unknown', 'Interrupted. Inspect the last recorded step before retrying.', 128 + $received);
+                pcntl_signal($signal, function (int $received): void {
+                    throw $this->interruption = new SyncFailure('outcome_unknown', 'Interrupted. Inspect the last recorded step before retrying.', 128 + $received);
                 });
             }
         }
         try {
             $execute();
+            $exit = $this->cancelStatus;
         } catch (Throwable $e) {
             $exit = $this->fail($e);
             if (! $this->json) {
@@ -106,6 +112,29 @@ final class Run
         $this->result['status'] = 'planned';
         if ($expect !== null && ! hash_equals($expect, $digest)) {
             throw new SyncFailure('plan_changed', 'The plan changed. Review a new --dry-run before applying.');
+        }
+    }
+
+    /**
+     * Ask for confirmation while holding the locks. Nothing has changed yet, so
+     * Ctrl+C or a closed terminal is an answer: no. Prompts would otherwise
+     * exit() on Ctrl+C, which skips the release of the locks.
+     */
+    public function ask(Closure $question): bool
+    {
+        Prompt::cancelUsing(static fn () => throw new SyncFailure('cancelled', 'Cancelled.'));
+        try {
+            return $question();
+        } catch (SyncFailure $e) {
+            if ($e->reason !== 'cancelled' && $e !== $this->interruption) {
+                throw $e;
+            }
+            $this->interruption = null;
+            $this->cancelStatus = $e->exitStatus;
+
+            return false;
+        } finally {
+            Prompt::cancelUsing(null);
         }
     }
 

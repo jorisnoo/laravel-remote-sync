@@ -341,6 +341,17 @@ describe('remote-sync:pull', function () {
                 ->assertSuccessful();
         });
 
+        it('changes nothing and releases the lock after a no', function () {
+            fakeSyncProcesses();
+            mockSnapshots()->shouldNotReceive('createLocal', 'createRemote');
+            mockImporter()->shouldNotReceive('import');
+
+            $this->artisan('remote-sync:pull', ['--database' => true])
+                ->expectsConfirmation('Replace your local database with data from [staging]?', 'no')
+                ->assertSuccessful();
+            expect(is_dir(storage_path('.remote-sync/active')))->toBeFalse();
+        });
+
         it('selects the remote when several are configured', function () {
             config()->set('remote-sync.remotes', [
                 'production' => ['host' => 'forge@prod.acme.test', 'path' => '/home/forge/acme'],
