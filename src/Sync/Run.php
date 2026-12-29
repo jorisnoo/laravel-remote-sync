@@ -62,6 +62,8 @@ final class Run
             $execute();
             $exit = $this->cancelStatus;
         } catch (Throwable $e) {
+            // A database call can wrap the interruption in its own exception.
+            $e = $this->interruption ?? $e;
             $exit = $this->fail($e);
             if (! $this->json) {
                 $error(trim($e->getMessage().' '.($e instanceof SyncFailure ? $e->detail : '')));

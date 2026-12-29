@@ -192,6 +192,19 @@ describe('remote-sync:pull', function () {
                 ->assertFailed();
         });
 
+        it('shows why a local migration threw together with the recovery guidance', function () {
+            fakeSyncProcesses();
+            mockSnapshots();
+            mockImporter();
+            Artisan::command('migrate {--force}', fn () => throw new RuntimeException('Table posts already exists'));
+
+            $this->artisan('remote-sync:pull', ['--database' => true, '--force' => true])
+                ->expectsOutputToContain('Migrations failed. Check the imported database before syncing files. Table posts already exists')
+                ->expectsOutputToContain('remote-sync:load pre-pull-')
+                ->assertFailed();
+            expect(is_dir(storage_path('.remote-sync/active')))->toBeFalse();
+        });
+
         it('returns failure with recovery guidance if local migrations fail', function () {
             fakeSyncProcesses();
             mockSnapshots();

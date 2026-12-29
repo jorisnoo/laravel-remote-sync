@@ -271,10 +271,18 @@ final class SyncRunner
         }
         foreach (['migrate' => ['--force' => true], 'optimize:clear' => []] as $command => $options) {
             $this->run->start($command, "Running {$command}");
-            if (($this->artisan)($command, $options + ['--no-interaction' => true]) !== 0) {
+            $detail = '';
+            try {
+                $failed = ($this->artisan)($command, $options + ['--no-interaction' => true]) !== 0;
+            } catch (Throwable $e) {
+                // Laravel rethrows a failing migration. The command has ended, so the outcome is known.
+                $failed = true;
+                $detail = $e->getMessage();
+            }
+            if ($failed) {
                 throw new SyncFailure('maintenance_failed', $command === 'migrate'
                     ? 'Migrations failed. Check the imported database before syncing files.'
-                    : 'Clearing local caches failed.');
+                    : 'Clearing local caches failed.', 1, $detail);
             }
         }
     }
