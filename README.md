@@ -175,6 +175,8 @@ php artisan remote-sync:push staging --database
 - Non-interactive runs must state the scope explicitly (`--database` and/or `--files`).
 - The interactive confirmation requires typing `yes`.
 
+A push leaves excluded tables alone, so it cannot carry their schema changes. If the remote has not yet run migrations that ran locally, including on a new empty database, the push and its preview stop with `migration_mismatch`. Run `php artisan migrate --force` on the remote first, then push again. This check is skipped if no excluded table exists on either end.
+
 A database push checks migration history against the deployed code, backs up the remote first (`pre-push-*`), uploads a local snapshot, loads it on the remote without dropping tables (excluded tables are preserved), and runs remote migrations. If the load fails, the restore command for the remote backup is printed. Flags mirror pull: `--no-backup`, `--delete`, `--path=`, `--dry-run`, `--force`.
 
 ## Pruning snapshots

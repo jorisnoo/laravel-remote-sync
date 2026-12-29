@@ -73,7 +73,7 @@ final class SyncRunner
                 throw new SyncFailure('driver_mismatch', 'Database driver mismatch. Check both endpoints.');
             }
             $this->local = Inventory::capture($this->importer);
-            Inventory::assertCompatible($this->local, $info->details, $this->push);
+            Inventory::assertCompatible($this->local, $info->details, $this->push, Importer::excludedTables());
         }
         $paths = $request->paths;
         if ($paths) {
