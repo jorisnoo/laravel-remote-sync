@@ -53,6 +53,31 @@ describe('Importer', function () {
 
             expect(Importer::excludedTables())->toBe(['cache', 'jobs']);
         });
+
+        it('includes Laravel-prefixed names even when a logical name starts with the prefix', function () {
+            config()->set('database.connections.testing.prefix', 'app_');
+            DB::purge('testing');
+            config()->set('remote-sync.exclude_tables', ['sessions', 'app_logs', 'app_sessions', 'migrations']);
+
+            expect(Importer::excludedTables())->toBe([
+                'sessions',
+                'app_logs',
+                'app_sessions',
+                'app_app_logs',
+                'app_app_sessions',
+            ]);
+
+            config()->set('database.connections.testing.prefix', 'cache_');
+            DB::purge('testing');
+            config()->set('remote-sync.exclude_tables', ['cache', 'cache_locks']);
+
+            expect(Importer::excludedTables())->toBe([
+                'cache',
+                'cache_locks',
+                'cache_cache',
+                'cache_cache_locks',
+            ]);
+        });
     });
 
     describe('import', function () {

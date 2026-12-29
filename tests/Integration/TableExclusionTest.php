@@ -27,7 +27,7 @@ it('preserves excluded rows on push and empties them on pull', function (string 
     }
 
     PrivateDatabase::withServer($driver, function () use ($partitioned) {
-        config()->set('remote-sync.exclude_tables', ['sessions']);
+        config()->set('remote-sync.exclude_tables', ['sessions', 'app_logs']);
         foreach (['source' => 42, 'destination' => 7] as $name => $id) {
             config()->set("database.connections.$name.prefix", 'app_');
             DB::setDefaultConnection($name);
@@ -38,8 +38,10 @@ it('preserves excluded rows on push and empties them on pull', function (string 
             } else {
                 DB::statement('CREATE TABLE app_sessions (id integer PRIMARY KEY)');
             }
+            DB::statement('CREATE TABLE app_app_logs (id integer PRIMARY KEY)');
             DB::statement('CREATE TABLE app_posts (id integer PRIMARY KEY)');
             DB::table('sessions')->insert(['id' => $id]);
+            DB::table('app_logs')->insert(['id' => $id]);
             DB::table('posts')->insert(['id' => $id]);
         }
 
@@ -49,7 +51,9 @@ it('preserves excluded rows on push and empties them on pull', function (string 
         $planner = partitionPlanner($inventory, $inventory);
         $push = $planner->push(database: true, files: false);
         $pull = $planner->pull(database: true, files: false);
-        $excluded = $partitioned ? ['app_sessions', 'current_sessions', 'leaf'] : ['app_sessions'];
+        $excluded = $partitioned
+            ? ['app_sessions', 'current_sessions', 'leaf', 'app_app_logs']
+            : ['app_sessions', 'app_app_logs'];
         expect($push->tablesToPreserve)->toEqualCanonicalizing($excluded)
             ->and($pull->tablesToTruncate)->toEqualCanonicalizing($excluded)
             ->and($pull->tablesToSync)->toBe(['app_posts'])
@@ -62,11 +66,13 @@ it('preserves excluded rows on push and empties them on pull', function (string 
         $result = $importer->import('push');
         $this->assertTrue($result->successful(), $result->errorOutput());
         expect(DB::table('posts')->value('id'))->toBe(42)
-            ->and(DB::table('sessions')->pluck('id')->all())->toBe([7]);
+            ->and(DB::table('sessions')->pluck('id')->all())->toBe([7])
+            ->and(DB::table('app_logs')->pluck('id')->all())->toBe([7]);
 
         $result = $importer->import('pull');
         $this->assertTrue($result->successful(), $result->errorOutput());
-        expect(DB::table('sessions')->count())->toBe(0);
+        expect(DB::table('sessions')->count())->toBe(0)
+            ->and(DB::table('app_logs')->count())->toBe(0);
     });
 })->with([
     'PostgreSQL table prefix' => ['pgsql', false],

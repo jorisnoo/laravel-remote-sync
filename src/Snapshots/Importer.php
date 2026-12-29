@@ -43,9 +43,7 @@ class Importer
         // The native clients see physical names. Keep literal exclusions too.
         if ($prefix !== '') {
             foreach ($tables as $table) {
-                if (! str_starts_with($table, $prefix)) {
-                    $tables[] = $prefix.$table;
-                }
+                $tables[] = $prefix.$table;
             }
         }
 
