@@ -38,9 +38,20 @@ class Importer
      */
     public static function excludedTables(): array
     {
+        $tables = config('remote-sync.exclude_tables', []);
+        $prefix = DB::connection()->getTablePrefix();
+        // The native clients see physical names. Keep literal exclusions too.
+        if ($prefix !== '') {
+            foreach ($tables as $table) {
+                if (! str_starts_with($table, $prefix)) {
+                    $tables[] = $prefix.$table;
+                }
+            }
+        }
+
         return array_values(array_diff(
-            config('remote-sync.exclude_tables', []),
-            [...self::PROTECTED_TABLES, Inventory::migrationsTable(), DB::connection()->getTablePrefix().Inventory::migrationsTable()]
+            array_unique($tables),
+            [...self::PROTECTED_TABLES, Inventory::migrationsTable(), $prefix.Inventory::migrationsTable()]
         ));
     }
 

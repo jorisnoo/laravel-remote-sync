@@ -5,6 +5,7 @@ namespace Noo\LaravelRemoteSync\Sync;
 use Illuminate\Support\Facades\DB;
 use Noo\LaravelRemoteSync\Remotes\RemoteInfo;
 use Noo\LaravelRemoteSync\Snapshots\Importer;
+use Noo\LaravelRemoteSync\Snapshots\Inventory;
 use Noo\LaravelRemoteSync\Snapshots\Snapshots;
 use RuntimeException;
 use Throwable;
@@ -15,6 +16,7 @@ class Planner
         protected RemoteInfo $info,
         protected Rsync $rsync,
         protected Importer $importer,
+        private array $localPartitions = [],
     ) {}
 
     /**
@@ -31,11 +33,18 @@ class Planner
         bool $delete = false,
         array $paths = []
     ): SyncPlan {
-        $excluded = $database ? Importer::excludedTables() : [];
+        $excluded = $database && ! $full
+            ? Inventory::includingPartitions(Importer::excludedTables(), $this->info->details['partitions'] ?? [])
+            : [];
 
         $tablesToSync = $database
             ? ($full ? $this->info->tables : array_values(array_diff($this->info->tables, $excluded)))
             : [];
+
+        if ($database && ! $full) {
+            // Even an empty table is dropped and recreated on pull.
+            $this->checkPartitions($this->info->tables, $this->localPartitions);
+        }
 
         $tablesToTruncate = ($database && ! $full)
             ? array_values(array_intersect($excluded, $this->info->tables))
@@ -60,7 +69,7 @@ class Planner
             database: $database,
             files: $files,
             full: $full,
-            excluded: $full ? [] : $excluded,
+            excluded: $excluded,
             backup: $backup,
             keepSnapshot: $keepSnapshot,
             delete: $delete,
@@ -87,13 +96,19 @@ class Planner
         bool $delete = false,
         array $paths = []
     ): SyncPlan {
-        $excluded = $database ? Importer::excludedTables() : [];
+        $excluded = $database
+            ? Inventory::includingPartitions(Importer::excludedTables(), $this->localPartitions, $this->info->details['partitions'] ?? [])
+            : [];
 
         $localTables = $database ? $this->importer->localTables() : [];
 
         $tablesToSync = $database
             ? array_values(array_diff($localTables, $excluded))
             : [];
+
+        if ($database) {
+            $this->checkPartitions($tablesToSync, $this->info->details['partitions'] ?? []);
+        }
 
         $tablesToPreserve = $database
             ? array_values(array_intersect($excluded, $this->info->tables))
@@ -118,6 +133,15 @@ class Planner
             snapshotName: $database ? Snapshots::transferName() : '',
             backupName: ($database && $backup) ? Snapshots::pushBackupName() : '',
         );
+    }
+
+    private function checkPartitions(array $replaced, array $destination): void
+    {
+        foreach ($destination as $parent => $children) {
+            if (in_array((string) $parent, $replaced, true) && ($lost = array_diff($children, $replaced))) {
+                throw new SyncFailure('unsupported_relation', "Replacing {$parent} would drop unsynced partitions: ".implode(', ', $lost).'.');
+            }
+        }
     }
 
     /**

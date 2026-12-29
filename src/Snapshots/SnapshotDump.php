@@ -28,6 +28,8 @@ class SnapshotDump
         $selected = [];
         if (! $backup) {
             $inventory = Inventory::capture(app(Importer::class));
+            $exclude = Inventory::includingPartitions($exclude, $inventory['partitions']);
+            $empty = Inventory::includingPartitions($empty, $inventory['partitions']);
             $selected = array_diff([...$inventory['tables'], ...$inventory['views']], $exclude);
             foreach ($inventory['sequences'] as $sequence => $owner) {
                 if (! in_array($owner, $exclude, true)) {

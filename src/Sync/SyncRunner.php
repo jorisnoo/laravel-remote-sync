@@ -82,7 +82,7 @@ final class SyncRunner
                 : $this->rsync->missingRemoteSources($info->workingPath, $paths);
             $paths = array_values(array_diff($paths, $missing));
         }
-        $planner = new Planner($info, $this->rsync, $this->importer);
+        $planner = new Planner($info, $this->rsync, $this->importer, $this->local['partitions'] ?? []);
         $plan = $this->push
             ? $planner->push($request->database, $request->files, $request->backup, $request->delete, $paths)
             : $planner->pull($request->database, $request->files, $request->full, $request->backup, $request->keepSnapshot, $request->delete, $paths);

@@ -56,6 +56,28 @@ final class Inventory
         return $objects;
     }
 
+    /**
+     * @param  list<string>  $tables
+     * @param  array<string, list<string>>  $partitions
+     * @return list<string>
+     */
+    public static function includingPartitions(array $tables, array ...$partitions): array
+    {
+        $seen = array_fill_keys($tables, true);
+        for ($i = 0; $i < count($tables); $i++) {
+            foreach ($partitions as $tree) {
+                foreach ($tree[$tables[$i]] ?? [] as $child) {
+                    if (! isset($seen[$child])) {
+                        $tables[] = $child;
+                        $seen[$child] = true;
+                    }
+                }
+            }
+        }
+
+        return $tables;
+    }
+
     public static function migrationsTable(): string
     {
         $config = config('database.migrations', 'migrations');
@@ -71,7 +93,28 @@ final class Inventory
         $tables = $importer->localTables();
         $views = [];
         $sequences = [];
+        $partitions = [];
+        $crossSchemaPartitions = false;
         if ($db->getDriverName() === 'pgsql') {
+            // PostgreSQL drops attached partitions with their parent, even across schemas.
+            $children = $db->selectFromWriteConnection(<<<'SQL'
+                SELECT p.relname AS parent, c.relname AS child, pn.nspname AS parent_schema, cn.nspname AS child_schema
+                FROM pg_inherits i
+                JOIN pg_class c ON c.oid = i.inhrelid
+                JOIN pg_class p ON p.oid = i.inhparent
+                JOIN pg_namespace cn ON cn.oid = c.relnamespace
+                JOIN pg_namespace pn ON pn.oid = p.relnamespace
+                WHERE c.relispartition AND p.relkind = 'p' AND (cn.nspname = ? OR pn.nspname = ?)
+                ORDER BY p.relname, c.relname
+                SQL, [$schema, $schema]);
+            foreach ($children as $child) {
+                if ($child->parent_schema !== $child->child_schema) {
+                    $crossSchemaPartitions = true;
+                } else {
+                    $partitions[$child->parent][] = $child->child;
+                }
+            }
+
             $relations = $db->selectFromWriteConnection(<<<'SQL'
                 SELECT c.relname, c.relkind, t.relname AS owner
                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -105,6 +148,7 @@ final class Inventory
             'database_id' => hash('sha256', json_encode([$config['host'] ?? null, $config['port'] ?? null, $config['unix_socket'] ?? null, $db->getDatabaseName()], JSON_THROW_ON_ERROR)),
             'schema' => $db->getDriverName() === 'pgsql' ? $schema : null,
             'tables' => $tables, 'views' => $views, 'sequences' => $sequences,
+            'partitions' => $partitions, 'cross_schema_partitions' => $crossSchemaPartitions,
             'migration_table' => $db->getTablePrefix().$migrationTable,
             'migrations' => $migrations,
             'migration_files' => array_keys(app('migrator')->getMigrationFiles([...app('migrator')->paths(), database_path('migrations')])),
@@ -120,6 +164,14 @@ final class Inventory
         }
         if (! array_key_exists('schema', $remote) || $local['schema'] !== $remote['schema']) {
             throw new SyncFailure('schema_mismatch', 'The local and remote database schemas do not match.');
+        }
+        if ($local['schema'] !== null) {
+            if (! is_array($remote['partitions'] ?? null) || ! is_bool($remote['cross_schema_partitions'] ?? null)) {
+                throw new SyncFailure('incompatible_remote', 'Update remote-sync on both endpoints to check PostgreSQL partitions.');
+            }
+            if ($local['cross_schema_partitions'] || $remote['cross_schema_partitions']) {
+                throw new SyncFailure('unsupported_relation', 'Cannot sync a PostgreSQL partition tree that spans schemas.');
+            }
         }
         if ($push && ($local['migration_table'] !== ($remote['migration_table'] ?? null)
             || array_diff($remote['migrations'], $local['migrations'])

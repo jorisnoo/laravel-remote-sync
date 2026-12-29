@@ -132,6 +132,10 @@ return [
 
 Add more remotes by repeating the pattern - the env var names follow the remote's key (`staging` reads `REMOTE_SYNC_STAGING_HOST`, and so on). Remotes with missing or placeholder values are rejected with a message naming the exact env var to set.
 
+Table exclusions match the configured names and their Laravel-prefixed equivalents. For example, with the prefix `app_`, the default `sessions` exclusion also covers `app_sessions`.
+
+A PostgreSQL exclusion includes every partition below the named table. Replacing a parent also drops its partitions, so a standard pull or push stops if it would remove a partition outside the transfer. Database sync refuses partition trees that span schemas, even with `--full`. Update both endpoints together so the preview can check the partition layout.
+
 ## Pulling
 
 ```bash
