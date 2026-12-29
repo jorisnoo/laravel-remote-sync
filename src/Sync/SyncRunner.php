@@ -166,6 +166,13 @@ final class SyncRunner
                 }
                 $this->run->result['files'] = 'in_progress';
                 $this->run->start('files:'.$path, "Syncing storage/{$path}", true);
+                if ($this->push) {
+                    // rsync creates only the last level of a missing destination.
+                    $directory = escapeshellarg($this->info->storagePath().'/'.$path);
+                    $created = $this->connection->run("test -d {$directory} || { mkdir -p {$directory} && echo CREATED=1; }");
+                    $this->check($created, 'transfer_failed', 'Cannot create the destination directory. Check the remote storage permissions.');
+                    $filesChanged = $filesChanged || str_contains($created->output(), 'CREATED=1');
+                }
                 $result = $this->rsync->transfer($plan->direction, $this->info->storagePath()."/{$path}/",
                     rtrim($local, '/').'/', $plan->fileExcludes[$path] ?? [], $plan->delete, itemize: $this->run->json);
                 $this->check($result, 'transfer_failed', 'Inspect the destination files and retry only the file scope.');
